@@ -58,6 +58,8 @@ t.test(
       child.child('x'),
       'relative to this Path',
     )
+    const otherDrive = win32.resolve(scurry.cwd.fullpath(), 'D:x')
+    t.equal(scurry.cwd.resolve('D:x').fullpath(), otherDrive)
     t.end()
   },
 )
