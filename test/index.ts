@@ -2,7 +2,7 @@ import * as fs from 'fs'
 import { lstatSync, readdirSync, writeFileSync, Stats } from 'fs'
 import * as fsp from 'fs/promises'
 import { lstat } from 'fs/promises'
-import { basename, relative, resolve } from 'path'
+import { basename, relative, resolve, win32 } from 'path'
 import { rimrafSync } from 'rimraf'
 import t, { Test } from 'tap'
 import { pathToFileURL } from 'url'
@@ -23,6 +23,77 @@ import {
 
 t.formatSnapshot = (o: any) =>
   normalizePaths(o, { [process.cwd()]: '{CWD}' })
+
+t.test(
+  'win32 drive-relative paths resolve from the current directory',
+  t => {
+    const scurry = new PathScurryWin32('C:\\foo\\bar')
+    const cases: [string, string][] = [
+      ['C:x', 'C:\\foo\\bar\\x'],
+      ['c:x', 'C:\\foo\\bar\\x'],
+      ['C:', 'C:\\foo\\bar'],
+      ['C:..', 'C:\\foo'],
+      ['C:x\\y', 'C:\\foo\\bar\\x\\y'],
+      ['C:x/y', 'C:\\foo\\bar\\x\\y'],
+    ]
+    for (const [input, expected] of cases) {
+      t.equal(scurry.cwd.resolve(input).fullpath(), expected, input)
+      t.equal(scurry.cwd.resolve(input).root, scurry.root, 'same root')
+      t.equal(scurry.resolve(input), expected, input)
+      t.equal(
+        scurry.resolvePosix(input),
+        '//?/' + expected.replaceAll('\\', '/'),
+      )
+    }
+    t.equal(scurry.cwd.resolve('C:'), scurry.cwd, 'same cached directory')
+    t.equal(
+      scurry.cwd.resolve('C:x'),
+      scurry.cwd.child('x'),
+      'same cached child',
+    )
+    const child = scurry.cwd.child('child')
+    t.equal(
+      child.resolve('c:x'),
+      child.child('x'),
+      'relative to this Path',
+    )
+    t.end()
+  },
+)
+
+t.test('win32 drive-relative arguments use path.resolve semantics', t => {
+  const cwd = 'C:\\foo\\bar'
+  const scurry = new PathScurryWin32(cwd)
+  const cases = [
+    ['sub', 'C:x'],
+    ['C:sub', 'child'],
+    ['C:sub', 'C:x'],
+    ['C:sub', 'c:x', '..', 'leaf'],
+    ['C:sub', '/absolute', 'leaf'],
+    ['C:sub', 'D:\\other', 'child'],
+    ['D:\\other', 'C:x'],
+    ['C:sub', 'D:x'],
+    ['C:', '', '.'],
+    ['C:..', 'leaf'],
+  ]
+  for (const paths of cases) {
+    const expected = win32
+      .resolve(cwd, ...paths)
+      .replace(/^[a-z]:/i, drive => drive.toUpperCase())
+    // Exercise repeated calls too: cache keys must keep distinct inputs apart.
+    for (let run = 0; run < 2; run++) {
+      t.equal(scurry.resolve(...paths), expected, JSON.stringify(paths))
+      t.equal(
+        scurry.resolvePosix(...paths),
+        '//?/' + expected.replaceAll('\\', '/'),
+        'posix ' + JSON.stringify(paths),
+      )
+    }
+  }
+  scurry.chdir('nested')
+  t.equal(scurry.resolve('C:x'), 'C:\\foo\\bar\\nested\\x', 'after chdir')
+  t.end()
+})
 
 t.test('platform-specific', t => {
   const { platform, cwd } = process
