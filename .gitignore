@@ -11,7 +11,7 @@
 !/CHANGELOG.md
 !/example
 !/scripts
-!/tap-snapshots
+!/ubq-snapshots
 !/test
 !/.gitignore
 !/.github
@@ -20,3 +20,4 @@
 !/typedoc.json
 !/.oxlintrc.json
 !/.oxfmtrc.json
+!/.claude

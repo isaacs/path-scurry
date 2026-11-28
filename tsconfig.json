@@ -1,4 +1,9 @@
 {
+  "include": [
+    "src",
+    "test",
+    "scripts"
+  ],
   "compilerOptions": {
     "types": [
       "node"

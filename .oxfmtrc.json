@@ -20,7 +20,7 @@
     "/.github",
     "/dist",
     "/.env",
-    "/tap-snapshots",
+    "/ubq-snapshots",
     "/.nyc_output",
     "/coverage",
     "/benchmark",
@@ -28,6 +28,7 @@
     "/test/fixture",
     "/test/fixtures",
     "/.tshy",
-    "/docs"
+    "/docs",
+    ".ubq"
   ]
 }

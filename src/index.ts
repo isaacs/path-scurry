@@ -440,7 +440,6 @@ export abstract class PathBase implements Dirent {
     return (this.parent || this).fullpath()
   }
 
-  /* c8 ignore start */
   /**
    * Deprecated alias for Dirent['parentPath'] Somewhat counterintuitively,
    * this property refers to the *parent* path, not the path object itself.
@@ -448,9 +447,9 @@ export abstract class PathBase implements Dirent {
    * @deprecated
    */
   get path(): string {
+    // ubq: not measured: a deprecated alias of parentPath
     return this.parentPath
   }
-  /* c8 ignore stop */
 
   /**
    * Do not create new Path objects directly.  They should always be accessed
@@ -725,10 +724,10 @@ export abstract class PathBase implements Dirent {
                 ? 'CharacterDevice'
                 : this.isBlockDevice()
                   ? 'BlockDevice'
-                  : /* c8 ignore start */ this.isSocket()
+                  : this.isSocket()
                     ? 'Socket'
-                    : 'Unknown'
-    /* c8 ignore stop */
+                    : // ubq: not measured: isUnknown() is the first check
+                      'Unknown'
   }
 
   /**
@@ -897,12 +896,10 @@ export abstract class PathBase implements Dirent {
     if (!this.canReadlink()) {
       return undefined
     }
-    /* c8 ignore start */
-    // already covered by the canReadlink test, here for ts grumples
+    // ubq: not measured: canReadlink() is false for a root
     if (!this.parent) {
       return undefined
     }
-    /* c8 ignore stop */
     try {
       const read = await this.#fs.promises.readlink(this.fullpath())
       const linkTarget = (await this.parent.realpath())?.resolve(read)
@@ -926,12 +923,10 @@ export abstract class PathBase implements Dirent {
     if (!this.canReadlink()) {
       return undefined
     }
-    /* c8 ignore start */
-    // already covered by the canReadlink test, here for ts grumples
+    // ubq: not measured: canReadlink() is false for a root
     if (!this.parent) {
       return undefined
     }
-    /* c8 ignore stop */
     try {
       const read = this.#fs.readlinkSync(this.fullpath())
       const linkTarget = this.parent.realpathSync()?.resolve(read)
@@ -981,9 +976,8 @@ export abstract class PathBase implements Dirent {
     // this *should* be impossible, since any children created
     // after it's been marked ENOTDIR should be marked ENOENT,
     // so it won't even get to this point.
-    /* c8 ignore start */
+    // ubq: not measured: the entry is ENOENT before this point
     if (this.#type & ENOTDIR) return
-    /* c8 ignore stop */
     let t = this.#type
     // this could happen if we stat a dir, then delete it,
     // then try to read it or one of its children.
@@ -1004,14 +998,12 @@ export abstract class PathBase implements Dirent {
   }
 
   #lstatFail(code: string = '') {
-    // Windows just raises ENOENT in this case, disable for win CI
-    /* c8 ignore start */
+    // ubq: not measured: Windows gives ENOENT in this case
     if (code === 'ENOTDIR') {
       // already know it has a parent by this point
       const p = this.parent as PathBase
       p.#markENOTDIR()
     } else if (code === 'ENOENT') {
-      /* c8 ignore stop */
       this.#markENOENT()
     }
   }
@@ -1027,13 +1019,10 @@ export abstract class PathBase implements Dirent {
       ter &= IFMT_UNKNOWN
     }
     this.#type = ter
-    // windows just gets ENOENT in this case.  We do cover the case,
-    // just disabled because it's impossible on Windows CI
-    /* c8 ignore start */
+    // ubq: not measured: Windows gives ENOENT in this case
     if (code === 'ENOTDIR' && this.parent) {
       this.parent.#markENOTDIR()
     }
-    /* c8 ignore stop */
   }
 
   #readdirAddChild(e: Dirent, c: Children) {
@@ -1279,9 +1268,8 @@ export abstract class PathBase implements Dirent {
     if (this.#asyncReaddirInFlight) {
       await this.#asyncReaddirInFlight
     } else {
-      /* c8 ignore start */
+      // ubq: not measured: the Promise below replaces this function
       let resolve: () => void = () => {}
-      /* c8 ignore stop */
       this.#asyncReaddirInFlight = new Promise<void>(
         res => (resolve = res),
       )
@@ -1335,12 +1323,10 @@ export abstract class PathBase implements Dirent {
   canReaddir() {
     if (this.#type & ENOCHILD) return false
     const ifmt = IFMT & this.#type
-    // we always set ENOTDIR when setting IFMT, so should be impossible
-    /* c8 ignore start */
+    // ubq: not measured: ENOTDIR is always set with IFMT
     if (!(ifmt === UNKNOWN || ifmt === IFDIR || ifmt === IFLNK)) {
       return false
     }
-    /* c8 ignore stop */
     return true
   }
 
@@ -1695,13 +1681,12 @@ export abstract class PathScurryBase {
     if (split.length === 1 && !split[0]) {
       split.pop()
     }
-    /* c8 ignore start */
+    // ubq: not measured: each subclass gives nocase
     if (nocase === undefined) {
       throw new TypeError(
         'must provide nocase setting to PathScurryBase ctor',
       )
     }
-    /* c8 ignore stop */
     this.nocase = nocase
     this.root = this.newRoot(this.#fs)
     this.roots[this.rootPath] = this.root
@@ -2212,11 +2197,10 @@ export abstract class PathScurryBase {
       dirs.add(dir)
       dir.readdirCB((er, entries) => {
         try {
-          /* c8 ignore start */
+          // ubq: not measured: readdirCB gives no error
           if (er) {
             return cb(er)
           }
-          /* c8 ignore stop */
           let len = entries.length
           if (!len) return cb()
           const next = (er?: NodeJS.ErrnoException) => {
@@ -2253,9 +2237,7 @@ export abstract class PathScurryBase {
     const start = entry
     return new Promise<PathBase[] | string[]>((res, rej) => {
       walk(start, er => {
-        /* c8 ignore start */
         if (er) return rej(er)
-        /* c8 ignore stop */
         res(results as PathBase[] | string[])
       })
     })
@@ -2519,9 +2501,8 @@ export abstract class PathScurryBase {
           entries: PathBase[],
           didRealpaths: boolean = false,
         ) => {
-          /* c8 ignore start */
+          // ubq: not measured: readdirCB gives no error
           if (er) return results.emit('error', er)
-          /* c8 ignore stop */
           if (follow && !didRealpaths) {
             const promises: Promise<PathBase | undefined>[] = []
             for (const e of entries) {

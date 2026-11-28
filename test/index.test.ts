@@ -1,0 +1,1888 @@
+import * as fs from 'fs'
+import { lstatSync, readdirSync, writeFileSync, type Stats } from 'fs'
+import type * as fsp from 'fs/promises'
+import { lstat } from 'fs/promises'
+import { basename, relative, resolve, win32 } from 'path'
+import { rimrafSync } from 'rimraf'
+import {
+  assert,
+  beforeAll,
+  cleanup,
+  describe,
+  mockImport,
+  test,
+} from 'ubqtest'
+import { pathToFileURL } from 'url'
+import { normalizePaths } from './fixtures/normalize-paths.js'
+import { symlink, testdir } from './fixtures/testdir.js'
+
+import {
+  type FSOption,
+  Path,
+  type PathBase,
+  PathPosix,
+  PathScurry,
+  PathScurryDarwin,
+  PathScurryPosix,
+  PathScurryWin32,
+  PathWin32,
+  type WalkOptions,
+} from '../src/index.js'
+
+// Snapshots must not have the path of the project in them.
+const norm = (o: unknown) =>
+  normalizePaths(o, { [process.cwd()]: '{CWD}' })
+
+test('win32 drive-relative paths resolve from the current directory', () => {
+  const scurry = new PathScurryWin32('C:\\foo\\bar')
+  const cases: [string, string][] = [
+    ['C:x', 'C:\\foo\\bar\\x'],
+    ['c:x', 'C:\\foo\\bar\\x'],
+    ['C:', 'C:\\foo\\bar'],
+    ['C:..', 'C:\\foo'],
+    ['C:x\\y', 'C:\\foo\\bar\\x\\y'],
+    ['C:x/y', 'C:\\foo\\bar\\x\\y'],
+    ['C:d:x', 'C:\\foo\\bar\\d:x'],
+  ]
+  for (const [input, expected] of cases) {
+    assert.equal(scurry.cwd.resolve(input).fullpath(), expected, input)
+    assert.equal(scurry.cwd.resolve(input).root, scurry.root, 'same root')
+    assert.equal(scurry.resolve(input), expected, input)
+    assert.equal(
+      scurry.resolvePosix(input),
+      '//?/' + expected.replaceAll('\\', '/'),
+    )
+  }
+  assert.equal(
+    scurry.cwd.resolve('C:'),
+    scurry.cwd,
+    'same cached directory',
+  )
+  assert.equal(
+    scurry.cwd.resolve('C:x'),
+    scurry.cwd.child('x'),
+    'same cached child',
+  )
+  const child = scurry.cwd.child('child')
+  assert.equal(
+    child.resolve('c:x'),
+    child.child('x'),
+    'relative to this Path',
+  )
+  const otherDrive = win32.resolve(scurry.cwd.fullpath(), 'D:x')
+  assert.equal(scurry.cwd.resolve('D:x').fullpath(), otherDrive)
+})
+
+test('drive-relative paths retain cwd after ancestor cache eviction', () => {
+  const scurry = new PathScurryWin32('C:\\foo\\bar', {
+    childrenCacheSize: 3,
+  })
+  for (let i = 0; i < 10; i++) scurry.root.child(`s${i}`).child('x')
+  assert.equal(scurry.cwd.resolve('C:'), scurry.cwd)
+  assert.equal(scurry.relative('C:'), '')
+  assert.equal(scurry.relative('C:x'), 'x')
+})
+
+test('win32 drive-relative arguments use path.resolve semantics', () => {
+  const cwd = 'C:\\foo\\bar'
+  const scurry = new PathScurryWin32(cwd)
+  const cases = [
+    ['sub', 'C:x'],
+    ['C:sub', 'child'],
+    ['C:sub', 'C:x'],
+    ['C:sub', 'c:x', '..', 'leaf'],
+    ['C:sub', '/absolute', 'leaf'],
+    ['C:sub', 'D:\\other', 'child'],
+    ['D:\\other', 'C:x'],
+    ['C:sub', 'D:x'],
+    ['C:', '', '.'],
+    ['C:..', 'leaf'],
+  ]
+  for (const paths of cases) {
+    const expected = win32
+      .resolve(cwd, ...paths)
+      .replace(/^[a-z]:/i, drive => drive.toUpperCase())
+    // Exercise repeated calls too: cache keys must keep distinct inputs apart.
+    for (let run = 0; run < 2; run++) {
+      assert.equal(
+        scurry.resolve(...paths),
+        expected,
+        JSON.stringify(paths),
+      )
+      assert.equal(
+        scurry.resolvePosix(...paths),
+        '//?/' + expected.replaceAll('\\', '/'),
+        'posix ' + JSON.stringify(paths),
+      )
+    }
+  }
+  scurry.chdir('nested')
+  assert.equal(
+    scurry.resolve('C:x'),
+    'C:\\foo\\bar\\nested\\x',
+    'after chdir',
+  )
+})
+
+describe('platform-specific', () => {
+  const { platform, cwd } = process
+  const patchCwd = {
+    win32: () => {
+      return 'c:\\some\\path'
+    },
+    posix: () => {
+      return '/some/path'
+    },
+  }
+
+  const setPlatform = (value: string = platform) => {
+    Object.defineProperty(process, 'platform', {
+      value,
+      configurable: true,
+      enumerable: true,
+    })
+  }
+
+  const setCWD = (value?: string) => {
+    if (value === undefined) {
+      Object.defineProperty(process, 'cwd', {
+        value: cwd,
+        configurable: true,
+        enumerable: true,
+      })
+    } else {
+      Object.defineProperty(process, 'cwd', {
+        value: value === 'win32' ? patchCwd.win32 : patchCwd.posix,
+        configurable: true,
+        enumerable: true,
+      })
+    }
+  }
+
+  test('default (no override)', () => {
+    if (platform === 'win32') {
+      assert.equal(PathScurry, PathScurryWin32, 'expect windows Scurry')
+      assert.equal(Path, PathWin32, 'expect windows path')
+    } else if (platform === 'darwin') {
+      assert.equal(PathScurry, PathScurryDarwin, 'expect darwin Scurry')
+      assert.equal(Path, PathPosix, 'expect posix path')
+    } else {
+      assert.equal(PathScurry, PathScurryPosix, 'expect posix')
+      assert.equal(Path, PathPosix, 'expect posix path')
+    }
+  })
+
+  test('force windows', async () => {
+    cleanup(() => setPlatform())
+    setPlatform('win32')
+    const { PathScurry, PathScurryWin32, Path, PathWin32 } =
+      await mockImport(() => import('../src/index.js'), [])
+    cleanup(() => setCWD())
+    setCWD('win32')
+    assert.equal(PathScurry, PathScurryWin32, 'expect windows Scurry')
+    assert.equal(Path, PathWin32, 'expect windows path')
+    const pw = new PathScurry()
+    assert.equal(pw.nocase, true, 'nocase on PathScurry')
+    assert.equal(pw.cwd.nocase, true, 'nocase on Path')
+    assert.equal(pw.resolve(), 'C:\\some\\path')
+    assert.equal(pw.resolvePosix(), '//?/C:/some/path')
+    assert.equal(pw.relative('c:/some/path/a/b'), 'a\\b')
+    assert.equal(pw.relative('c:/some/a/b'), '..\\a\\b')
+    assert.equal(pw.relative('/a/b'), 'C:\\a\\b')
+    assert.equal(pw.relativePosix('c:/some/path/a/b'), 'a/b')
+    assert.equal(pw.relativePosix('c:/some/a/b'), '../a/b')
+    assert.equal(pw.relativePosix('/a/b'), '//?/C:/a/b')
+    assert.equal(pw.cwd.fullpath(), 'C:\\some\\path')
+    assert.equal<string | undefined>(
+      pw.cwd.parentPath,
+      pw.cwd.parent?.fullpath(),
+    )
+    assert.equal(pw.cwd.root.parentPath, pw.cwd.root.fullpath())
+    assert.equal(pw.cwd.fullpathPosix(), '//?/C:/some/path')
+    assert.equal(pw.cwd.getRoot('\\\\?\\c:\\'), pw.root)
+    assert.equal(pw.cwd.getRoot('C:\\'), pw.root)
+    assert.equal(pw.resolve('/'), 'C:\\')
+    assert.equal(pw.cwd.resolve('/'), pw.root)
+    // long UNC paths are the same as short ones
+    const unc = pw.cwd.resolve('//host/share/x')
+    assert.equal(unc.fullpath(), '\\\\HOST\\SHARE\\x')
+    assert.equal(pw.cwd.resolve('\\\\?\\UNC\\host\\share\\x'), unc)
+    assert.equal(pw.cwd.resolve('//?/unc/Host/SHARE/x'), unc)
+    assert.equal<PathBase | undefined>(
+      pw.cwd.resolve('//?/UNC/host/share/a/../../x'),
+      unc.parent?.child('x'),
+    )
+    assert.equal(pw.cwd.resolve('\\\\host\\share'), unc.root)
+    assert.equal(pw.cwd.resolve('//?/UNC/host/share'), unc.root)
+    assert.equal(pw.cwd.resolve('//?/c:/x'), pw.root.child('x'))
+    for (const cwd of [
+      '\\\\?\\UNC\\host\\share\\a',
+      '//?/unc/host/share/a',
+    ]) {
+      const pl = new PathScurry(cwd)
+      assert.equal(pl.cwd.fullpath(), '\\\\HOST\\SHARE\\a')
+      assert.equal(pl.cwd.resolve('//host/share/a'), pl.cwd)
+    }
+    const pd = new PathScurry('\\\\?\\C:\\a')
+    assert.equal(pd.cwd.fullpath(), 'C:\\a')
+    assert.equal(pd.cwd.resolve('C:/a'), pd.cwd)
+    assert.equal(pw.cwd.resolve('\\a'), pw.root.child('a'))
+    const d = pw.cwd.resolve('d:/x')
+    assert.equal(d.resolve('/y').fullpath(), 'D:\\y')
+    assert.equal(pw.resolvePosix('/'), '//?/C:/')
+    assert.equal(pw.resolve('foo'), 'C:\\some\\path\\foo')
+    assert.equal(pw.resolvePosix('foo'), '//?/C:/some/path/foo')
+    assert.equal(
+      pw.resolve('foo', '//x/y/some/absolute/path'),
+      '\\\\X\\Y\\some\\absolute\\path',
+    )
+    assert.equal(
+      pw.resolvePosix('foo', '//x/y/some/absolute/path'),
+      '//X/Y/some/absolute/path',
+    )
+    assert.equal(pw.dirname(pw.root), 'C:\\')
+    assert.equal(
+      pw.resolve('foo', '//?/y:/some/absolute/path'),
+      'Y:\\some\\absolute\\path',
+    )
+    assert.equal(
+      pw.resolvePosix('foo', '//?/y:/some/absolute/path'),
+      '//?/Y:/some/absolute/path',
+    )
+    assert.equal(
+      pw.resolve('d:\\x/y\\z\\a/../', '', '.', './/b'),
+      'D:\\x\\y\\z\\b',
+    )
+    assert.equal(
+      pw.resolvePosix('d:\\x/y\\z\\a/../', '', '.', './/b'),
+      '//?/D:/x/y/z/b',
+    )
+    assert.equal(pw.cwd.resolve('//?/C:/some/PATH'), pw.cwd)
+    assert.equal(pw.resolve('//?/D:/X/y\\z\\a/../B'), 'D:\\x\\y\\z\\b')
+    assert.equal(
+      pw.resolvePosix('//?/D:/X/y\\z\\a/../B'),
+      '//?/D:/x/y/z/b',
+    )
+    assert.equal(pw.resolve('//prp1/'), 'C:\\prp1')
+    assert.equal(pw.resolvePosix('//prp1/'), '//?/C:/prp1')
+    assert.equal(pw.cwd.resolve('../../../../../../../'), pw.root)
+    pw.chdir(pw.root)
+    assert.equal(pw.relativePosix('C:/some'), 'some')
+    assert.equal(pw.relative('C:/some/PATH'), 'some\\path')
+    assert.equal(pw.relativePosix('C:/some/PATH'), 'some/path')
+    assert.equal(new PathScurry('/prp2').cwd.fullpath(), 'C:\\prp2')
+    assert.equal(new PathScurry('\\prp3').resolve(), 'C:\\prp3')
+    assert.equal(new PathScurry('\\prp3').resolvePosix(), '//?/C:/prp3')
+  })
+
+  test('force darwin', async () => {
+    cleanup(() => setPlatform())
+    setPlatform('darwin')
+    const { PathScurry, PathScurryDarwin, Path, PathPosix } =
+      await mockImport(() => import('../src/index.js'), [])
+    cleanup(() => setCWD())
+    setCWD('posix')
+    assert.equal(PathScurry, PathScurryDarwin, 'expect darwin Scurry')
+    assert.equal(Path, PathPosix, 'expect posix path')
+    const pw = new PathScurry()
+    assert.equal(pw.nocase, true, 'nocase on PathScurry')
+    assert.equal(pw.cwd.nocase, true, 'nocase on Path')
+    assert.equal(pw.cwd.fullpath(), '/some/path')
+    assert.equal(pw.cwd.fullpathPosix(), '/some/path')
+    assert.equal(pw.relative('/some/path/a/b'), 'a/b')
+    assert.equal(pw.relative('/some/a/b'), '../a/b')
+    assert.equal(pw.relative('/a/b'), '/a/b')
+    assert.equal(pw.relativePosix('/some/path/a/b'), 'a/b')
+    assert.equal(pw.relativePosix('/some/a/b'), '../a/b')
+    assert.equal(pw.relativePosix('/a/b'), '/a/b')
+    assert.equal(pw.dirname(pw.root), '/')
+    assert.equal(pw.resolve('foo'), '/some/path/foo')
+    assert.equal(pw.resolvePosix('foo'), '/some/path/foo')
+    assert.equal(pw.cwd.resolve('../../../../../../../'), pw.root)
+    assert.equal(
+      pw.resolve('foo', '//x/y/some/absolute/path'),
+      '/x/y/some/absolute/path',
+    )
+    assert.equal(
+      pw.resolvePosix('foo', '//x/y/some/absolute/path'),
+      '/x/y/some/absolute/path',
+    )
+    assert.equal(pw.cwd.resolve('foo'), pw.cwd.resolve('x/../FOO'))
+    pw.chdir(pw.root)
+    assert.equal(pw.relativePosix('/some'), 'some')
+    assert.equal(pw.relative('/some/PATH'), 'some/path')
+    assert.equal(pw.relativePosix('/some/PATH'), 'some/path')
+  })
+
+  test('force posix', async () => {
+    cleanup(() => setPlatform())
+    setPlatform('posix')
+    const { PathScurry, PathScurryPosix, Path, PathPosix } =
+      await mockImport(() => import('../src/index.js'), [])
+    cleanup(() => setCWD())
+    setCWD('posix')
+    assert.equal(PathScurry, PathScurryPosix, 'expect posix Scurry')
+    assert.equal(Path, PathPosix, 'expect posix path')
+    const pw = new PathScurry()
+    assert.equal(pw.cwd.fullpath(), '/some/path')
+    assert.equal(pw.resolve('foo'), '/some/path/foo')
+    assert.equal(pw.resolvePosix('foo'), '/some/path/foo')
+    assert.equal(pw.nocase, false, 'nocase on PathScurry')
+    assert.equal(pw.cwd.nocase, false, 'nocase on Path')
+    assert.equal(pw.cwd.fullpath(), '/some/path')
+    assert.equal(pw.resolve('foo'), '/some/path/foo')
+    assert.equal(pw.resolvePosix('foo'), '/some/path/foo')
+    assert.equal(pw.cwd.resolve('../../../../../../../'), pw.root)
+    assert.equal(pw.cwd.resolve('foo'), pw.cwd.resolve('x/../foo'))
+    assert.notEqual(pw.cwd.resolve('foo'), pw.cwd.resolve('x/../FOO'))
+    pw.chdir(pw.root)
+    assert.equal(pw.relativePosix('/some'), 'some')
+    assert.equal(pw.relative('/some/PATH'), 'some/PATH')
+    assert.equal(pw.relativePosix('/some/PATH'), 'some/PATH')
+  })
+})
+
+test('readlink', async () => {
+  const dir = testdir({
+    hello: 'world',
+    link: symlink('./hello'),
+    dirlink: symlink('dir'),
+    dir: {
+      link: symlink('../hello'),
+    },
+    another: {
+      file: 'f',
+    },
+  })
+  const pw = new PathScurry(dir)
+  const wft = { withFileTypes: true }
+  assert.equal(await pw.readlink('link', wft), pw.cwd.resolve('hello'))
+  assert.equal(pw.readlinkSync('link', wft), pw.cwd.resolve('hello'))
+  assert.equal(pw.readlinkSync('dir/link'), resolve(dir, 'hello'))
+  assert.equal(await pw.readlink('dir/link'), resolve(dir, 'hello'))
+
+  assert.equal(pw.readlinkSync('dirlink/link'), resolve(dir, 'hello'))
+  assert.equal(await pw.readlink('dirlink/link'), resolve(dir, 'hello'))
+
+  // root is never a symlink
+  assert.equal(await pw.readlink('/'), undefined)
+  assert.equal(pw.readlinkSync('/'), undefined)
+
+  // calling without a path reads cwd
+  const onLink = new PathScurry(dir + '/dir/link')
+  const withFileTypes = true
+  assert.equal(await onLink.readlink(), resolve(dir, 'hello'))
+  assert.equal(
+    onLink.readlinkSync({ withFileTypes })?.fullpath(),
+    resolve(dir, 'hello'),
+  )
+  assert.equal(
+    (await onLink.readlink({ withFileTypes }))?.fullpath(),
+    resolve(dir, 'hello'),
+  )
+
+  assert.equal(
+    await pw.cwd.resolve('link').readlink(),
+    pw.cwd.resolve('hello'),
+  )
+  assert.equal(
+    await pw.cwd.resolve('dir/link').readlink(),
+    pw.cwd.resolve('hello'),
+  )
+  assert.equal(
+    pw.cwd.resolve('link').readlinkSync(),
+    pw.cwd.resolve('hello'),
+  )
+  assert.equal(
+    pw.cwd.resolve('dir/link').readlinkSync(),
+    pw.cwd.resolve('hello'),
+  )
+
+  assert.equal(await pw.readlink('hello'), undefined)
+  assert.equal(pw.readlinkSync('dir'), undefined)
+  assert.equal(await pw.readlink('e/no/ent'), undefined)
+  assert.equal(pw.readlinkSync('no/ent/e'), undefined)
+
+  assert.equal(await pw.readlink('hello/e/not/dir'), undefined)
+  assert.equal(pw.readlinkSync('hello/also/not/dir'), undefined)
+
+  // a thing we know is not a symlink
+  pw.lstatSync('another/file')
+  assert.equal(pw.readlinkSync('another/file'), undefined)
+
+  // a nested thing, and then we have to mark its parent as enoent
+  assert.equal(pw.lstatSync('nope/a/b/c/d/e/f'), undefined)
+  assert.equal(pw.cwd.resolve('nope/a/b/c/d/e/f').isENOENT(), true)
+  assert.equal(pw.cwd.resolve('nope').isUnknown(), true)
+  assert.equal(pw.lstatSync('nope'), undefined)
+})
+
+test('lstat', async () => {
+  const td = testdir({
+    exists: 'yep',
+    notadir: 'ok',
+    alsonotdir: 'also ok',
+    dir: {},
+    link: symlink('exists'),
+  })
+  const pw = new PathScurry(td)
+  assert.equal(pw.dirname('exists'), resolve(td))
+  assert.equal(pw.basename(resolve(td) + '/exists'), 'exists')
+  assert.equal(pw.cwd.resolve('exists').isUnknown(), true)
+  assert.equal(await pw.lstat('exists'), pw.cwd.resolve('exists'))
+  assert.equal(pw.lstatSync('exists'), pw.cwd.resolve('exists'))
+
+  assert.equal(pw.lstatSync('notadir/notdir'), undefined)
+  assert.equal(await pw.lstat('alsonotdir/alsonotdir'), undefined)
+
+  assert.equal(await pw.lstat('not/existing'), undefined)
+  assert.equal(pw.lstatSync('not/existing'), undefined)
+  assert.equal(pw.lstatSync('also/not/existing'), undefined)
+  assert.equal(await pw.lstat('also/not/existing'), undefined)
+  assert.equal(pw.cwd.resolve('not/existing')?.isUnknown(), true)
+  assert.equal(pw.cwd.resolve('not/existing')?.getType(), 'Unknown')
+
+  const file = pw.lstatSync('exists')
+  if (file == undefined) throw new Error('expect file')
+  assert(file instanceof Path)
+  assert.equal(file.isFile(), true)
+  assert.equal(file.getType(), 'File')
+  assert.equal(file.isType('File'), true)
+  assert.equal(file.isType('Directory'), false)
+  assert.equal(file.isType('Socket'), false)
+  assert.equal(file.isDirectory(), false)
+  assert.equal(file.isSymbolicLink(), false)
+  assert.equal(file.isCharacterDevice(), false)
+  assert.equal(file.isBlockDevice(), false)
+  assert.equal(file.isFIFO(), false)
+  assert.equal(file.isSocket(), false)
+  assert.equal(file.isType('Unknown'), false)
+
+  const dir = pw.lstatSync('dir')
+  if (!dir) throw new Error('expect dir to exist')
+  assert(dir instanceof Path)
+  assert.equal(pw.dirname(dir), resolve(td))
+  assert.equal(pw.basename(dir), 'dir')
+  assert.equal(dir.isFile(), false)
+  assert.equal(dir.isDirectory(), true)
+  assert.equal(dir.getType(), 'Directory')
+  assert.equal(dir.isSymbolicLink(), false)
+  assert.equal(dir.isCharacterDevice(), false)
+  assert.equal(dir.isBlockDevice(), false)
+  assert.equal(dir.isFIFO(), false)
+  assert.equal(dir.isSocket(), false)
+  assert.equal(dir.isUnknown(), false)
+
+  const link = pw.lstatSync('link')
+  if (!link) throw new Error('expect dir to exist')
+  assert(link instanceof Path)
+  assert.equal(link.isFile(), false)
+  assert.equal(link.isDirectory(), false)
+  assert.equal(link.isSymbolicLink(), true)
+  assert.equal(link.getType(), 'SymbolicLink')
+  assert.equal(link.isCharacterDevice(), false)
+  assert.equal(link.isBlockDevice(), false)
+  assert.equal(link.isFIFO(), false)
+  assert.equal(link.isSocket(), false)
+  assert.equal(link.isUnknown(), false)
+})
+
+describe('readdir, simple basic', () => {
+  const td = testdir({
+    dir: {
+      some: '',
+      entries: '',
+    },
+    link: symlink('dir/some'),
+    file1: '1',
+    file2: '2',
+  })
+  const pw = new PathScurry(td)
+  test('readdir', async () => {
+    assert.deepEqual(
+      new Set((await pw.readdir('dir')).map(e => e.name)),
+      new Set(['some', 'entries']),
+    )
+    // gut check
+    assert.deepEqual(
+      [
+        pw.cwd.resolve('dir/some').isFile(),
+        pw.cwd.resolve('dir/entries').isFile(),
+      ],
+      [true, true],
+    )
+
+    assert.match(
+      new Set(await pw.readdir('dir', { withFileTypes: false })),
+      new Set(['some', 'entries']),
+    )
+    assert.match(
+      new Set(pw.readdirSync('dir', { withFileTypes: false })),
+      new Set(['some', 'entries']),
+    )
+    assert.deepEqual(
+      new Set(pw.readdirSync('.', { withFileTypes: false })),
+      new Set(['dir', 'link', 'file1', 'file2']),
+    )
+    assert.deepEqual(
+      new Set(await pw.readdir('', { withFileTypes: false })),
+      new Set(['dir', 'link', 'file1', 'file2']),
+    )
+    assert.deepEqual(
+      new Set(pw.readdirSync({ withFileTypes: false })),
+      new Set(['dir', 'link', 'file1', 'file2']),
+    )
+    assert.deepEqual(
+      new Set(await pw.readdir({ withFileTypes: false })),
+      new Set(['dir', 'link', 'file1', 'file2']),
+    )
+    assert.deepEqual(
+      new Set(pw.readdirSync().map(e => e.name)),
+      new Set(['dir', 'link', 'file1', 'file2']),
+    )
+    assert.deepEqual(
+      new Set((await pw.readdir()).map(e => e.name)),
+      new Set(['dir', 'link', 'file1', 'file2']),
+    )
+    assert.deepEqual(pw.cwd.resolve('link').readdirSync(), [])
+    assert.deepEqual(pw.cwd.resolve('file1').readdirSync(), [])
+    assert.deepEqual(await pw.cwd.resolve('file2').readdir(), [])
+
+    for (const e of pw.readdirSync('dir')) {
+      assert.equal(e.isFile(), true)
+      assert.equal(e.isSymbolicLink(), false)
+      assert.deepEqual(pw.readdirSync(e), [])
+      assert.deepEqual(await pw.readdir(e), [])
+    }
+
+    assert.deepEqual(await pw.readdir('enoent'), [])
+    assert.deepEqual(pw.readdirSync('also/enoent'), [])
+  })
+  describe('readdirCB', () => {
+    // These tests need the entries of dir in the cache.
+    beforeAll(() => {
+      pw.readdirSync('dir')
+    })
+    test('cached, basic', () =>
+      new Promise<void>(end => {
+        const dir = pw.cwd.resolve('dir')
+        let sync = true
+        dir.readdirCB((er, entries) => {
+          assert.equal(er, null)
+          assert.deepEqual(
+            new Set(entries.map(e => e.name)),
+            new Set(['some', 'entries']),
+          )
+          assert.equal(sync, false, 'did not call cb synchronously')
+          end()
+        })
+        sync = false
+      }))
+    test('cached, zalgo', () =>
+      new Promise<void>(end => {
+        const dir = pw.cwd.resolve('dir')
+        let sync = true
+        dir.readdirCB((er, entries) => {
+          assert.equal(er, null)
+          assert.deepEqual(
+            new Set(entries.map(e => e.name)),
+            new Set(['some', 'entries']),
+          )
+          assert.equal(sync, true, 'called cb synchronously')
+          end()
+        }, true)
+        sync = false
+      }))
+    test('file', () =>
+      new Promise<void>(end => {
+        let sync = true
+        pw.cwd.resolve('dir/some').readdirCB((er, entries) => {
+          assert.equal(er, null)
+          assert.deepEqual(entries, [])
+          assert.equal(sync, false)
+          end()
+        })
+        sync = false
+      }))
+    test('file, zalgo', () =>
+      new Promise<void>(end => {
+        let sync = true
+        pw.cwd.resolve('dir/some').readdirCB((er, entries) => {
+          assert.equal(er, null)
+          assert.deepEqual(entries, [])
+          assert.equal(sync, true)
+          end()
+        }, true)
+        sync = false
+      }))
+    test('noent', () =>
+      new Promise<void>(end => {
+        let sync = true
+        pw.cwd.resolve('noent').readdirCB((er, entries) => {
+          assert.equal(er, null)
+          assert.equal(sync, false)
+          assert.deepEqual(entries, [])
+          end()
+        })
+        sync = false
+      }))
+    test('noent again (cached failure)', () =>
+      new Promise<void>(end => {
+        let sync = true
+        pw.cwd.resolve('noent').readdirCB((er, entries) => {
+          assert.equal(er, null)
+          assert.equal(sync, false)
+          assert.deepEqual(entries, [])
+          end()
+        })
+        sync = false
+      }))
+    test('noent again, zalgo (cached failure)', () =>
+      new Promise<void>(end => {
+        let sync = true
+        pw.cwd.resolve('noent').readdirCB((er, entries) => {
+          assert.equal(er, null)
+          assert.equal(sync, true)
+          assert.deepEqual(entries, [])
+          end()
+        }, true)
+        sync = false
+      }))
+  })
+})
+
+describe('readdir with provisionals', () => {
+  const td = testdir({
+    a: '',
+    b: '',
+    c: '',
+    d: '',
+  })
+
+  test('one provisional', async () => {
+    // play with nocase to show that promotion sets the known name.
+    const pw = new PathScurry(td, { nocase: true })
+    assert.equal(pw.resolve('A'), resolve(td, 'A'))
+    assert.equal(pw.resolve('a'), resolve(td, 'A'))
+    assert.equal(pw.cwd.resolve('A').isUnknown(), true)
+    assert.equal(pw.cwd.resolve('A').isFile(), false)
+    assert.equal(pw.cwd.resolve('A').name, 'A')
+    assert.deepEqual(
+      new Set(pw.readdirSync('', { withFileTypes: false })),
+      new Set(['a', 'b', 'c', 'd']),
+    )
+    assert.equal(pw.cwd.resolve('A').isUnknown(), false)
+    assert.equal(pw.cwd.resolve('A').isFile(), true)
+    assert.equal(pw.cwd.resolve('A').name, 'a')
+
+    const pw2 = new PathScurry(td, { nocase: false })
+    assert.equal(pw2.resolve('A'), resolve(td, 'A'))
+    assert.notEqual(pw2.resolve('A'), pw2.resolve('a'))
+    assert.equal(pw2.cwd.resolve('a').isUnknown(), true)
+    assert.equal(pw2.cwd.resolve('a').isFile(), false)
+    assert.deepEqual(
+      new Set(await pw2.readdir('', { withFileTypes: false })),
+      new Set(['a', 'b', 'c', 'd']),
+    )
+    assert.equal(pw2.cwd.resolve('a').isUnknown(), false)
+    assert.equal(pw2.cwd.resolve('a').isFile(), true)
+  })
+
+  test('two provisional', async () => {
+    const pw = new PathScurry(td)
+    assert.equal(pw.resolve('a'), resolve(td, 'a'))
+    assert.equal(pw.cwd.resolve('a').isUnknown(), true)
+    assert.equal(pw.cwd.resolve('a').isFile(), false)
+    assert.equal(pw.resolve('b'), resolve(td, 'b'))
+    assert.equal(pw.cwd.resolve('b').isUnknown(), true)
+    assert.equal(pw.cwd.resolve('b').isFile(), false)
+    assert.deepEqual(
+      new Set(pw.readdirSync('', { withFileTypes: false })),
+      new Set(['a', 'b', 'c', 'd']),
+    )
+    assert.equal(pw.cwd.resolve('b').isUnknown(), false)
+    assert.equal(pw.cwd.resolve('b').isFile(), true)
+    const pw2 = new PathScurry(td)
+    assert.equal(pw2.resolve('a'), resolve(td, 'a'))
+    assert.equal(pw2.cwd.resolve('a').isUnknown(), true)
+    assert.equal(pw2.cwd.resolve('a').isFile(), false)
+    assert.equal(pw2.resolve('b'), resolve(td, 'b'))
+    assert.equal(pw2.cwd.resolve('b').isUnknown(), true)
+    assert.equal(pw2.cwd.resolve('b').isFile(), false)
+    assert.match<unknown>(pw2.cwd.childrenCache().get(pw2.cwd), {
+      length: 2,
+      provisional: 0,
+    })
+    assert.deepEqual(
+      new Set(await pw2.readdir('', { withFileTypes: false })),
+      new Set(['a', 'b', 'c', 'd']),
+    )
+    assert.equal(pw2.cwd.resolve('b').isUnknown(), false)
+    assert.equal(pw2.cwd.resolve('b').isFile(), true)
+    assert.match<unknown>(pw2.cwd.childrenCache().get(pw2.cwd), {
+      length: 4,
+      provisional: 4,
+    })
+  })
+
+  test('four provisional', async () => {
+    const pw = new PathScurry(td)
+    // do this one in a different order, since some filesystems return sorted
+    // readdir() results.
+    assert.equal(pw.resolve('d'), resolve(td, 'd'))
+    assert.equal(pw.cwd.resolve('d').isUnknown(), true)
+    assert.equal(pw.cwd.resolve('d').isFile(), false)
+    assert.equal(pw.resolve('a'), resolve(td, 'a'))
+    assert.equal(pw.cwd.resolve('a').isUnknown(), true)
+    assert.equal(pw.cwd.resolve('a').isFile(), false)
+    assert.equal(pw.resolve('c'), resolve(td, 'c'))
+    assert.equal(pw.cwd.resolve('c').isUnknown(), true)
+    assert.equal(pw.cwd.resolve('c').isFile(), false)
+    assert.equal(pw.resolve('b'), resolve(td, 'b'))
+    assert.equal(pw.cwd.resolve('b').isUnknown(), true)
+    assert.equal(pw.cwd.resolve('b').isFile(), false)
+    assert.match<unknown>(pw.cwd.childrenCache().get(pw.cwd), {
+      length: 4,
+      provisional: 0,
+    })
+    assert.deepEqual(
+      new Set(pw.readdirSync('', { withFileTypes: false })),
+      new Set(['a', 'b', 'c', 'd']),
+    )
+    assert.match<unknown>(pw.cwd.childrenCache().get(pw.cwd), {
+      length: 4,
+      provisional: 4,
+    })
+
+    const pw2 = new PathScurry(td)
+    assert.equal(pw2.resolve('d'), resolve(td, 'd'))
+    assert.equal(pw2.cwd.resolve('d').isUnknown(), true)
+    assert.equal(pw2.cwd.resolve('d').isFile(), false)
+    assert.equal(pw2.resolve('a'), resolve(td, 'a'))
+    assert.equal(pw2.cwd.resolve('a').isUnknown(), true)
+    assert.equal(pw2.cwd.resolve('a').isFile(), false)
+    assert.equal(pw2.resolve('c'), resolve(td, 'c'))
+    assert.equal(pw2.cwd.resolve('c').isUnknown(), true)
+    assert.equal(pw2.cwd.resolve('c').isFile(), false)
+    assert.equal(pw2.resolve('b'), resolve(td, 'b'))
+    assert.equal(pw2.cwd.resolve('b').isUnknown(), true)
+    assert.equal(pw2.cwd.resolve('b').isFile(), false)
+    assert.match<unknown>(pw2.cwd.childrenCache().get(pw2.cwd), {
+      length: 4,
+      provisional: 0,
+    })
+    assert.deepEqual(
+      new Set(await pw2.readdir('', { withFileTypes: false })),
+      new Set(['a', 'b', 'c', 'd']),
+    )
+    assert.equal(pw2.cwd.resolve('b').isUnknown(), false)
+    assert.equal(pw2.cwd.resolve('b').isFile(), true)
+    assert.match<unknown>(pw2.cwd.childrenCache().get(pw2.cwd), {
+      length: 4,
+      provisional: 4,
+    })
+  })
+
+  describe('get children, then fail readdir', () => {
+    test('sync', async () => {
+      // give this one not nocase to test the promotion comparison branch
+      const pw = new PathScurry(testdir({ dir: { a: '', b: '' } }), {
+        nocase: false,
+      })
+      pw.resolve('dir', 'a/b')
+      pw.resolve('dir', 'a/c')
+      const children = pw.cwd.childrenCache().get(pw.cwd.resolve('dir/a'))
+      if (!children) throw new Error('no children')
+      assert.match<unknown>(children, { length: 2, provisional: 0 })
+      // just pretend we learned one was real
+      //@ts-ignore
+      children.provisional++
+      assert.match<unknown>(children, { length: 2, provisional: 1 })
+      assert.deepEqual(pw.readdirSync('dir/a'), [])
+      // nope, now they're all provisional again
+      assert.match<unknown>(children, { length: 2, provisional: 0 })
+    })
+    test('async', async () => {
+      // give this one nocase to test the promotion comparison branch
+      const pw = new PathScurry(testdir({ dir: { a: '', b: '' } }), {
+        nocase: true,
+      })
+      pw.resolve('dir', 'a/B')
+      pw.resolve('dir', 'a/C')
+      const children = pw.cwd.childrenCache().get(pw.cwd.resolve('dir/a'))
+      if (!children) throw new Error('no children')
+      assert.match<unknown>(children, { length: 2, provisional: 0 })
+      // just pretend we learned one was real
+      //@ts-ignore
+      children.provisional++
+      assert.match<unknown>(children, { length: 2, provisional: 1 })
+      assert.deepEqual(await pw.readdir('dir/a'), [])
+      // nope, now they're all provisional again
+      assert.match<unknown>(children, { length: 2, provisional: 0 })
+    })
+  })
+
+  test('provisional, known existing, then not', async () => {
+    const td = testdir({
+      a: '',
+      b: { c: '' },
+      d: { e: '' },
+    })
+    const pw = new PathScurry(td)
+    assert.equal(pw.lstatSync('b/c')?.isFile(), true)
+    rimrafSync(td + '/b')
+    assert.deepEqual(
+      new Set(pw.readdirSync('', { withFileTypes: false })),
+      new Set(['a', 'd']),
+    )
+    assert.match<unknown>(pw.cwd.childrenCache().get(pw.cwd), {
+      length: 3,
+      provisional: 2,
+    })
+    assert.equal(pw.lstatSync('b/c'), undefined)
+    assert.equal(pw.lstatSync('b'), undefined)
+    assert.equal(pw.cwd.resolve('b/c').isUnknown(), true)
+    const d = pw.cwd.resolve('b/c/d/e')
+    assert.equal(d.isUnknown(), true)
+    assert.equal(d.lstatSync(), undefined)
+  })
+
+  test('known dir, then delete it, then read it', async () => {
+    const td = testdir({ a: { b: '' } })
+    const pw = new PathScurry(td)
+    assert.equal(pw.lstatSync('a')?.isDirectory(), true)
+    assert.equal(pw.lstatSync('a/b')?.isFile(), true)
+    assert.equal(pw.cwd.resolve('a').isDirectory(), true)
+    assert.equal(pw.cwd.resolve('a/b').isFile(), true)
+    rimrafSync(td + '/a')
+    writeFileSync(td + '/a', '')
+    assert.deepEqual(pw.readdirSync('a'), [])
+    assert.equal(pw.cwd.resolve('a').isDirectory(), false)
+    assert.equal(pw.cwd.resolve('a/b').isFile(), false)
+    assert.equal(pw.cwd.resolve('a').isUnknown(), true)
+    assert.equal(pw.cwd.resolve('a/b').isUnknown(), true)
+    // re-trigger a ENOTDIR for coverage
+    assert.equal(pw.lstatSync('a/c'), undefined)
+  })
+})
+
+test('all the IFMTs!', async () => {
+  const no = () => false
+  const yes = () => true
+
+  const base = {
+    isFile: no,
+    isDirectory: no,
+    isSymbolicLink: no,
+    isCharacterDevice: no,
+    isBlockDevice: no,
+    isSocket: no,
+    isFIFO: no,
+    isUnknown: no,
+  }
+
+  const onlyOne = (
+    e: Path & { [k in keyof typeof base]: () => boolean },
+    pass: string = '',
+  ) => {
+    for (const k of Object.keys(base) as (keyof typeof base)[]) {
+      assert.equal(e[k](), k === pass, `${e.name} ${k} ${k === pass}`)
+    }
+    assert.equal<string>(
+      e.getType(),
+      pass.replace(/^is/, ''),
+      `${e.name} getType()`,
+    )
+  }
+
+  const fakeStat = (f: string) => {
+    const b = basename(f)
+    switch (b) {
+      case 'file':
+        return { ...base, name: b, isFile: yes }
+      case 'dir':
+        return { ...base, name: b, isDirectory: yes }
+      case 'link':
+        return { ...base, name: b, isSymbolicLink: yes }
+      case 'chr':
+        return { ...base, name: b, isCharacterDevice: yes }
+      case 'blk':
+        return { ...base, name: b, isBlockDevice: yes }
+      case 'sock':
+        return { ...base, name: b, isSocket: yes }
+      case 'fifo':
+        return { ...base, name: b, isFIFO: yes }
+      case 'nope':
+        return { ...base, name: b }
+      default:
+        return { ...lstatSync(f), name: b }
+    }
+  }
+
+  const fakeReaddir = (p: string) => {
+    const entries = readdirSync(p)
+    return entries.map(e => fakeStat(resolve(p, e)))
+  }
+
+  const td = testdir({
+    file: 'file',
+    dir: 'dir',
+    link: 'link',
+    chr: 'chr',
+    blk: 'blk',
+    sock: 'sock',
+    fifo: 'fifo',
+    nope: 'nope',
+  })
+  const canReaddir = {
+    // of course dirs are worth a shot
+    dir: true,
+    // might be a symlink to a directory
+    link: true,
+    // unknown, worth trying to read it
+    nope: true,
+
+    file: false,
+    chr: false,
+    blk: false,
+    sock: false,
+    fifo: false,
+  }
+
+  // The fake stats have only the methods that PathScurry reads.
+  const { PathScurry } = await mockImport(
+    () => import('../src/index.js'),
+    [
+      [
+        () => import('node:fs'),
+        {
+          lstatSync: fakeStat as unknown as typeof fs.lstatSync,
+          readdirSync: fakeReaddir as unknown as typeof fs.readdirSync,
+        },
+      ],
+      [
+        () => import('node:fs/promises'),
+        {
+          lstat: (async (f: string) =>
+            fakeStat(f)) as unknown as typeof fsp.lstat,
+          readdir: (async (p: string) =>
+            fakeReaddir(p)) as unknown as typeof fsp.readdir,
+        },
+      ],
+    ],
+  )
+
+  const pw = new PathScurry(td)
+  assert.equal(pw.cwd.resolve('noent').canReaddir(), true)
+  assert.equal(pw.cwd.resolve('file').lstatSync()?.canReaddir(), false)
+  const entries = pw.readdirSync()
+  for (const e of entries) {
+    const b = e.name as keyof typeof canReaddir
+    assert.equal(e.canReaddir(), canReaddir[b], `${b}.canReaddir`)
+    switch (b) {
+      case 'file':
+        onlyOne(e, 'isFile')
+        continue
+      case 'dir':
+        onlyOne(e, 'isDirectory')
+        continue
+      case 'link':
+        onlyOne(e, 'isSymbolicLink')
+        continue
+      case 'chr':
+        onlyOne(e, 'isCharacterDevice')
+        continue
+      case 'blk':
+        onlyOne(e, 'isBlockDevice')
+        continue
+      case 'sock':
+        onlyOne(e, 'isSocket')
+        continue
+      case 'fifo':
+        onlyOne(e, 'isFIFO')
+        continue
+      case 'nope':
+        onlyOne(e, 'isUnknown')
+        continue
+      default:
+        onlyOne(e, 'should not be here')
+        continue
+    }
+  }
+})
+
+test('weird readdir failure', async () => {
+  // this test is just here for coverage, we return [] for
+  // ALL errors, even those we don't know about.
+  const { PathScurry } = await mockImport(
+    () => import('../src/index.js'),
+    [
+      [
+        () => import('node:fs'),
+        {
+          readdirSync: () => {
+            throw Object.assign(new Error('wat'), { code: 'wat' })
+          },
+        },
+      ],
+    ],
+  )
+  const pw = new PathScurry(testdir({ a: '' }))
+  const a = pw.cwd.resolve('a').lstatSync()
+  assert.equal(a?.isFile(), true)
+  assert.deepEqual(pw.readdirSync(), [])
+  assert.equal(a?.isFile(), true)
+  assert.deepEqual<unknown>([...pw.cwd.children()], [a])
+  assert.match<unknown>(pw.cwd.children(), { provisional: 0 })
+})
+
+describe('eloop', () => {
+  const td = testdir({
+    // ELOOP spin in place
+    pivot: symlink('./pivot'),
+    // what it says on the tin
+    enoent: symlink('no thing here'),
+    // a/b/c/d/e/f/g/dest
+    dest: symlink('./a/travel/dest'),
+    // a/b/c/d/e/f/g/round -> ... -> home
+    roundtrip: symlink('./a/travel/round'),
+    home: 'welcome back',
+    // ELOOPs through all the dirs
+    bigloop: symlink('a/down'),
+    aa: symlink('a'),
+    a: {
+      up: symlink('peak'),
+      peak: symlink('down'),
+      down: symlink('b/down'),
+      travel: symlink('./b/travel'),
+      round: symlink('../home'),
+      bb: symlink('b'),
+      b: {
+        down: symlink('c/down'),
+        up: symlink('../up'),
+        travel: symlink('./c/travel'),
+        round: symlink('../round'),
+        cc: symlink('c'),
+        c: {
+          down: symlink('d/down'),
+          up: symlink('../up'),
+          travel: symlink('./d/travel'),
+          round: symlink('../round'),
+          dd: symlink('d'),
+          d: {
+            down: symlink('e/down'),
+            up: symlink('../up'),
+            travel: symlink('./e/travel'),
+            round: symlink('../round'),
+            ee: symlink('e'),
+            e: {
+              down: symlink('f/down'),
+              up: symlink('../up'),
+              travel: symlink('./f/travel'),
+              round: symlink('../round'),
+              ff: symlink('f'),
+              f: {
+                down: symlink('g/down'),
+                up: symlink('../up'),
+                travel: symlink('./g'),
+                round: symlink('../round'),
+                gg: symlink('g'),
+                g: {
+                  down: symlink('bounce'),
+                  bounce: symlink('up'),
+                  up: symlink('../up'),
+                  round: symlink('../round'),
+                  dest: 'you have arrived',
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  })
+
+  const paths = [
+    'pivot',
+    'enoent',
+    'dest',
+    'roundtrip',
+    'bigloop',
+    'aa/b/cc/d/ee/f/gg',
+    'a/bb/c/dd/e/ff/g',
+  ]
+  let syncResults: { [k: string]: string | undefined } = {}
+  let asyncResults: { [k: string]: string | undefined } = {}
+  test('sync', () => {
+    const pw = new PathScurry(td)
+    // readlink on a noent is
+    for (const p of paths) {
+      syncResults[p] = pw.realpathSync(p)
+      assert.equal(
+        pw.cwd.resolve(p).realpathSync()?.fullpath(),
+        syncResults[p],
+      )
+      const onPath = new PathScurry(pw.resolve(p))
+      assert.equal(
+        onPath.realpathSync({ withFileTypes: true })?.fullpath(),
+        syncResults[p],
+      )
+    }
+    assert.snapshot(norm(syncResults))
+    const sr2: typeof syncResults = {}
+    for (const p of paths) {
+      const entry = pw.realpathSync(p, { withFileTypes: true })
+      if (entry) assert(entry instanceof Path)
+      sr2[p] = entry?.fullpath()
+    }
+    assert.deepEqual(sr2, syncResults)
+  })
+  test('async', async () => {
+    const pw = new PathScurry(td)
+    for (const p of paths) {
+      asyncResults[p] = await pw.realpath(p)
+    }
+    assert.snapshot(norm(syncResults))
+    const ar2: typeof asyncResults = {}
+    for (const p of paths) {
+      const entry = await pw.realpath(p, { withFileTypes: true })
+      if (entry) assert(entry instanceof Path)
+      ar2[p] = entry?.fullpath()
+      const onPath = new PathScurry(pw.resolve(p))
+      assert.equal(
+        (await onPath.realpath({ withFileTypes: true }))?.fullpath(),
+        ar2[p],
+      )
+      assert.equal(await onPath.realpath(), ar2[p])
+    }
+    assert.deepEqual(ar2, asyncResults)
+  })
+
+  test('walk this beast', async () => {
+    const entries: string[] = []
+    for await (const entry of new PathScurry(td)) {
+      entries.push(entry.fullpath())
+    }
+    assert.snapshot(norm(entries.sort((a, b) => a.localeCompare(b, 'en'))))
+  })
+})
+
+describe('walking', () => {
+  const td =
+    testdir({
+      y: symlink('x'),
+      x: {
+        outside: '',
+      },
+      a: {
+        x: symlink('../y'),
+        deeplink: symlink('b/c/d'),
+        empty: {},
+        b: {
+          c: {
+            d: {
+              e: '',
+              f: '',
+              g: '',
+              cycle: symlink('../../..'),
+            },
+          },
+          d: {
+            e: '',
+            f: '',
+            g: '',
+            cycle: symlink('../..'),
+          },
+        },
+      },
+    }) + '/a'
+  for (const optFirst of [false, true]) {
+    for (const filter of [undefined, (e: Path) => e.name !== 'd']) {
+      for (const walkFilter of [undefined, (e: Path) => e.name !== 'd']) {
+        for (const follow of [false, undefined, true]) {
+          for (const reuse of [false, true]) {
+            const opts: WalkOptions | undefined =
+              !follow && !walkFilter && !filter && !optFirst
+                ? undefined
+                : {
+                    follow,
+                    filter,
+                    walkFilter,
+                  }
+            const name = [
+              `follow=${follow}`,
+              `filter=${!!filter}`,
+              `walkFilter=${!!walkFilter}`,
+              `optFirst=${optFirst}`,
+              `reuse=${reuse}`,
+            ].join(', ')
+            describe(name, () => {
+              let pw = new PathScurry(td)
+              const entries = new Set<PathBase>()
+              const paths = new Set<string>()
+
+              test('initial walk, sync', async () => {
+                // if not following, then just take the default args when we
+                // walk to get the entries, to cover that code path.
+                const syncWalk = opts
+                  ? optFirst
+                    ? pw.walkSync({ ...opts, withFileTypes: true })
+                    : pw.walkSync('', { ...opts, withFileTypes: true })
+                  : pw.walkSync()
+                for (const e of syncWalk) {
+                  assert(e instanceof Path)
+                  entries.add(e)
+                  paths.add(e.fullpath())
+                }
+                assert.snapshot(norm(paths))
+              })
+
+              const withFileTypes = false
+              test('second walkSync, strings', async () => {
+                if (!reuse) pw = new PathScurry(td)
+                const found = new Set<string>()
+                for (const path of pw.walkSync('', {
+                  ...opts,
+                  withFileTypes,
+                })) {
+                  found.add(path)
+                }
+                assert.deepEqual(found, paths)
+              })
+
+              test('async walk, objects', async () => {
+                if (!reuse) pw = new PathScurry(td)
+                const w = opts
+                  ? optFirst
+                    ? pw.walk({ ...opts, withFileTypes: true })
+                    : pw.walk('', { ...opts, withFileTypes: true })
+                  : pw.walk()
+                const found = new Set<Path>()
+                for (const path of await w) {
+                  found.add(path)
+                  if (reuse && !entries.has(path)) {
+                    assert.fail('not found in set: ' + path.fullpath())
+                  }
+                }
+                assert.match(found, entries)
+              })
+
+              test('async walk, strings', async () => {
+                const found = new Set<string>()
+                if (!reuse) pw = new PathScurry(td)
+                for (const path of await pw.walk('', {
+                  ...opts,
+                  withFileTypes,
+                })) {
+                  found.add(path)
+                  if (!paths.has(path)) {
+                    assert.fail('not found in set: ' + path)
+                  }
+                }
+                assert.deepEqual(found, paths)
+              })
+
+              if (!opts) {
+                // default iterators never follow, filter, etc.
+                test('for [await] of', async () => {
+                  if (!reuse) pw = new PathScurry(td)
+                  const found = new Set<Path>()
+                  for (const path of pw) {
+                    found.add(path)
+                    if (reuse && !entries.has(path)) {
+                      assert.fail('not found in set: ' + path.fullpath())
+                    }
+                  }
+                  assert.deepEqual(found, entries)
+
+                  if (!reuse) pw = new PathScurry(td)
+                  const found2 = new Set<Path>()
+                  for await (const path of pw) {
+                    found2.add(path)
+                    if (reuse && !entries.has(path)) {
+                      assert.fail('not found in set: ' + path.fullpath())
+                    }
+                  }
+                  assert.deepEqual(found2, entries)
+                })
+              }
+
+              test('iterateSync', async () => {
+                if (!reuse) pw = new PathScurry(td)
+                const f = opts
+                  ? optFirst
+                    ? pw.iterateSync({ ...opts, withFileTypes: true })
+                    : pw.iterateSync('', { ...opts, withFileTypes: true })
+                  : pw.iterateSync()
+                const found = new Set<Path>()
+                for (const path of f) {
+                  found.add(path)
+                  if (reuse && !entries.has(path)) {
+                    assert.fail('not found in set: ' + path.fullpath())
+                  }
+                }
+                assert.deepEqual(found, entries)
+              })
+              test('iterateSync strings', async () => {
+                if (!reuse) pw = new PathScurry(td)
+                const found = new Set<string>()
+                for (const path of pw.iterateSync('', {
+                  ...opts,
+                  withFileTypes,
+                })) {
+                  found.add(path)
+                  if (!paths.has(path)) {
+                    assert.fail('not found: ' + path)
+                  }
+                }
+                assert.deepEqual(found, paths)
+              })
+
+              test('async iterate', async () => {
+                if (!reuse) pw = new PathScurry(td)
+                const f = opts
+                  ? optFirst
+                    ? pw.iterate({ ...opts, withFileTypes: true })
+                    : pw.iterate('', { ...opts, withFileTypes: true })
+                  : pw.iterate()
+                let found = new Set<Path>()
+                for await (const path of f) {
+                  found.add(path)
+                  if (reuse && !entries.has(path)) {
+                    assert.fail('not found in set: ' + path.fullpath())
+                  }
+                }
+                assert.deepEqual(found, entries)
+              })
+
+              test('async iterate strings', async () => {
+                if (!reuse) pw = new PathScurry(td)
+                const found = new Set<string>()
+                for await (const path of pw.iterate('', {
+                  ...opts,
+                  withFileTypes,
+                })) {
+                  if (!paths.has(path)) {
+                    assert.fail('not found in set: ' + path)
+                  }
+                  found.add(path)
+                  if (!paths.has(path)) {
+                    assert.fail('not found: ' + path)
+                  }
+                }
+                assert.deepEqual(found, paths)
+              })
+
+              test('stream', async () => {
+                if (!reuse) pw = new PathScurry(td)
+                const found = new Set<Path>()
+                const stream = opts
+                  ? optFirst
+                    ? pw.stream({ ...opts, withFileTypes: true })
+                    : pw.stream('', { ...opts, withFileTypes: true })
+                  : pw.stream()
+                stream.on('data', path => {
+                  found.add(path)
+                  if (reuse && !entries.has(path)) {
+                    assert.fail('not foundin set: ' + path.fullpath())
+                  }
+                })
+                await stream.promise()
+                assert.deepEqual(found, entries)
+              })
+
+              test('stream, strings', async () => {
+                if (!reuse) pw = new PathScurry(td)
+                const found = new Set<string>()
+                const stream = pw.stream('', {
+                  ...opts,
+                  withFileTypes,
+                })
+                stream.on('data', path => {
+                  found.add(path)
+                  if (reuse && !paths.has(path)) {
+                    assert.fail('not foundin set: ' + path)
+                  }
+                })
+                await stream.promise()
+                assert.deepEqual(found, paths)
+              })
+
+              test('streamSync', async () => {
+                if (!reuse) pw = new PathScurry(td)
+                const found = new Set<Path>()
+                const stream = opts
+                  ? optFirst
+                    ? pw.streamSync({ ...opts, withFileTypes: true })
+                    : pw.streamSync('', { ...opts, withFileTypes: true })
+                  : pw.streamSync()
+                stream.on('data', path => {
+                  found.add(path)
+                  if (reuse && !entries.has(path)) {
+                    assert.fail('not foundin set: ' + path.fullpath())
+                  }
+                })
+                assert.deepEqual(found, entries)
+              })
+
+              test('streamSync, strings', async () => {
+                if (!reuse) pw = new PathScurry(td)
+                const found = new Set<string>()
+                const stream = pw.streamSync('', {
+                  ...opts,
+                  withFileTypes,
+                })
+                stream.on('data', path => {
+                  found.add(path)
+                  if (reuse && !paths.has(path)) {
+                    assert.fail('not foundin set: ' + path)
+                  }
+                })
+                assert.deepEqual(found, paths)
+              })
+            })
+          }
+        }
+      }
+    }
+  }
+})
+
+test('cached methods', () => {
+  const td = testdir({
+    dir: {
+      file: '',
+    },
+    link: symlink('dir/file'),
+  })
+  const pw = new PathScurry(td)
+  const dir = pw.cwd.resolve('dir')
+  const file = pw.cwd.resolve('dir/file')
+  const noent = pw.cwd.resolve('dir/nope')
+  const link = pw.cwd.resolve('link')
+  assert.deepEqual(dir.readdirCached(), [], 'has not called readdir')
+  assert.equal(dir.readdirSync().length, 1)
+  assert.equal(dir.readdirSync()[0], file)
+  assert.equal(dir.readdirCached().length, 1)
+  assert.equal(dir.readdirCached()[0], file)
+  assert.equal(link.readlinkCached(), undefined)
+  assert.equal(link.canReadlink(), true)
+  assert.equal(link.readlinkSync(), file)
+  assert.equal(link.readlinkCached(), file)
+  assert.equal(link.canReadlink(), true)
+  assert.equal(link.realpathCached(), undefined)
+  assert.equal(link.realpathSync(), file)
+  assert.equal(link.realpathCached(), file)
+  assert.equal(link.lstatCached(), undefined)
+  assert.equal(link.lstatSync(), link)
+  assert.equal(link.lstatCached(), link)
+  assert.equal(noent.lstatCached(), undefined)
+  assert.equal(noent.lstatSync(), undefined)
+  assert.equal(noent.lstatCached(), undefined)
+})
+
+describe('normalizing unicode pathnames', () => {
+  // café
+  const cafe1 = Buffer.from([0x63, 0x61, 0x66, 0xc3, 0xa9]).toString()
+  // cafe with a `
+  const cafe2 = Buffer.from([
+    0x63, 0x61, 0x66, 0x65, 0xcc, 0x81,
+  ]).toString()
+  // CAFÉ
+  const cafe1u = Buffer.from([0x63, 0x61, 0x66, 0xc3, 0xa9])
+    .toString()
+    .toUpperCase()
+  // CAFE with a `
+  const cafe2u = Buffer.from([0x63, 0x61, 0x66, 0x65, 0xcc, 0x81])
+    .toString()
+    .toUpperCase()
+
+  test('nocase: true', () => {
+    const nc = new PathScurry('', { nocase: true })
+    const cafe1c = nc.cwd.child(cafe1)
+    const cafe2c = nc.cwd.child(cafe2)
+    const cafe1uc = nc.cwd.child(cafe1u)
+    const cafe2uc = nc.cwd.child(cafe2u)
+
+    assert.equal(cafe1c, cafe2c)
+    assert.equal(cafe1c, cafe1uc)
+    assert.equal(cafe1c, cafe2uc)
+
+    assert.equal(cafe1c.isNamed(cafe1), true)
+    assert.equal(cafe1c.isNamed(cafe2), true)
+    assert.equal(cafe1c.isNamed(cafe1u), true)
+    assert.equal(cafe1c.isNamed(cafe2u), true)
+    assert.equal(cafe2c.isNamed(cafe1), true)
+    assert.equal(cafe2c.isNamed(cafe2), true)
+    assert.equal(cafe2c.isNamed(cafe1u), true)
+    assert.equal(cafe2c.isNamed(cafe2u), true)
+    assert.equal(cafe1uc.isNamed(cafe1), true)
+    assert.equal(cafe1uc.isNamed(cafe2), true)
+    assert.equal(cafe1uc.isNamed(cafe1u), true)
+    assert.equal(cafe1uc.isNamed(cafe2u), true)
+    assert.equal(cafe2uc.isNamed(cafe1), true)
+    assert.equal(cafe2uc.isNamed(cafe2), true)
+    assert.equal(cafe2uc.isNamed(cafe1u), true)
+    assert.equal(cafe2uc.isNamed(cafe2u), true)
+
+    assert.equal(nc.cwd.children().length, 1)
+  })
+
+  test('nocase: false', () => {
+    const nc = new PathScurry('', { nocase: false })
+    const cafe1c = nc.cwd.child(cafe1)
+    const cafe2c = nc.cwd.child(cafe2)
+    const cafe1uc = nc.cwd.child(cafe1u)
+    const cafe2uc = nc.cwd.child(cafe2u)
+
+    assert.equal(cafe1c, cafe2c)
+    assert.equal(cafe1uc, cafe2uc)
+    assert.notEqual(cafe1c, cafe1uc)
+    assert.notEqual(cafe2c, cafe2uc)
+
+    assert.equal(cafe1c.isNamed(cafe1), true)
+    assert.equal(cafe1c.isNamed(cafe2), true)
+    assert.equal(cafe1c.isNamed(cafe1u), false)
+    assert.equal(cafe1c.isNamed(cafe2u), false)
+    assert.equal(cafe2c.isNamed(cafe1), true)
+    assert.equal(cafe2c.isNamed(cafe2), true)
+    assert.equal(cafe2c.isNamed(cafe1u), false)
+    assert.equal(cafe2c.isNamed(cafe2u), false)
+    assert.equal(cafe1uc.isNamed(cafe1), false)
+    assert.equal(cafe1uc.isNamed(cafe2), false)
+    assert.equal(cafe1uc.isNamed(cafe1u), true)
+    assert.equal(cafe1uc.isNamed(cafe2u), true)
+    assert.equal(cafe2uc.isNamed(cafe1), false)
+    assert.equal(cafe2uc.isNamed(cafe2), false)
+    assert.equal(cafe2uc.isNamed(cafe1u), true)
+    assert.equal(cafe2uc.isNamed(cafe2u), true)
+
+    assert.equal(nc.cwd.children().length, 2)
+  })
+})
+
+test('inflight readdirCB calls', () =>
+  new Promise<void>(end => {
+    const td: { [k: string]: {} } = {}
+    for (let i = 0; i < 100; i++) {
+      td[String(i)] = {}
+    }
+    const results: Set<string>[] = []
+    const ps = new PathScurry(testdir(td))
+    for (let i = 0; i < 100; i++) {
+      ps.cwd.readdirCB((er, res) => {
+        if (er) throw er
+        results.push(new Set(res.map(r => r.name)))
+        if (results.length === 100) next()
+      })
+    }
+    const next = () => {
+      assert.equal(results[0]?.size, 100)
+      for (let i = 1; i < 100; i++) {
+        assert.deepEqual(results[i], results[0])
+      }
+      end()
+    }
+  }))
+
+test('inflight async readdir calls', () =>
+  new Promise<void>(end => {
+    const td: { [k: string]: {} } = {}
+    for (let i = 0; i < 100; i++) {
+      td[String(i)] = {}
+    }
+    const results: Set<string>[] = []
+    const ps = new PathScurry(testdir(td))
+    for (let i = 0; i < 100; i++) {
+      ps.cwd.readdir().then(res => {
+        results.push(new Set(res.map(r => r.name)))
+        if (results.length === 100) next()
+      })
+    }
+    const next = () => {
+      assert.equal(results[0]?.size, 100)
+      for (let i = 1; i < 100; i++) {
+        assert.deepEqual(results[i], results[0])
+      }
+      end()
+    }
+  }))
+
+test('can use file url as cwd option', () => {
+  const fileURL = pathToFileURL(process.cwd())
+  const fileURLString = String(fileURL)
+  const ps = new PathScurry(process.cwd())
+  const pu = new PathScurry(fileURL)
+  const pus = new PathScurry(fileURLString)
+  assert.equal(ps.cwd.fullpath(), process.cwd())
+  assert.equal(pu.cwd.fullpath(), process.cwd())
+  assert.equal(pus.cwd.fullpath(), process.cwd())
+})
+
+test('depth', () => {
+  const ps = new PathScurry('/a/b/c/d')
+  assert.equal(ps.depth(), 4)
+  assert.equal(ps.depth('e/../g'), 5)
+  assert.equal(ps.root.depth(), 0)
+  assert.equal(ps.cwd.depth(), 4)
+  assert.equal(ps.cwd.parent?.depth(), 3)
+})
+
+test('lstat() fills out stat fields', async () => {
+  const cwd = testdir({
+    sync: '',
+    async: '',
+  })
+  const ps = new PathScurry(cwd)
+  const a = await ps.lstat('async')
+  if (!a) throw new Error('failed async lstat')
+  const ast = lstatSync(cwd + '/async')
+  // some of these became non-iterable in node 24
+  const fields = new Set<keyof Stats>(
+    (Object.keys(ast) as (keyof Stats)[]).concat([
+      'atime',
+      'mtime',
+      'ctime',
+      'birthtime',
+    ] as (keyof Stats)[]),
+  )
+  for (const field of fields) {
+    const value = ast[field]
+    const found = a[field as keyof Path]
+    if (value instanceof Date) {
+      assert.equal(
+        (found as Date).toISOString(),
+        value.toISOString(),
+        field,
+      )
+    } else {
+      assert.equal<unknown>(found, value, field)
+    }
+  }
+  const s = ps.lstatSync('sync')
+  if (!s) throw new Error('failed sync lstat')
+  const sst = lstatSync(cwd + '/sync')
+  for (const field of fields) {
+    const value = sst[field]
+    const found = s[field as keyof Path]
+    if (value instanceof Date) {
+      assert.equal(
+        (found as Date).toISOString(),
+        value.toISOString(),
+        field,
+      )
+    } else {
+      assert.equal<unknown>(found, value, field)
+    }
+  }
+})
+
+test('custom FS override option', async () => {
+  let calledLstatSync = 0
+  let calledLstat = 0
+  const myfs: FSOption = {
+    lstatSync: (path: string) => {
+      calledLstatSync++
+      return lstatSync(path)
+    },
+    promises: {
+      lstat: async (path: string) => {
+        calledLstat++
+        return lstat(path)
+      },
+    },
+  }
+  const cwd = testdir({})
+
+  const psNoOption = new PathScurry(cwd)
+  psNoOption.lstatSync()
+  await psNoOption.lstat()
+  assert.equal(calledLstat, 0)
+  assert.equal(calledLstatSync, 0)
+
+  const psDefaultOption = new PathScurry(cwd, { fs })
+  psDefaultOption.lstatSync()
+  await psDefaultOption.lstat()
+  assert.equal(calledLstat, 0)
+  assert.equal(calledLstatSync, 0)
+
+  const psCustomFS = new PathScurry(cwd, { fs: myfs })
+  psCustomFS.lstatSync()
+  await psCustomFS.lstat()
+  assert.equal(calledLstat, 1)
+  assert.equal(calledLstatSync, 1)
+
+  const psCustomSync = new PathScurry(cwd, {
+    fs: {
+      ...myfs,
+      promises: undefined,
+    },
+  })
+  psCustomSync.lstatSync()
+  await psCustomSync.lstat()
+  assert.equal(calledLstat, 1)
+  assert.equal(calledLstatSync, 2)
+})
+
+test('new windows roots use the same fs', async () => {
+  const seen: string[] = []
+  const lstatSync = (p: string) => {
+    seen.push(p)
+    return lstatSync_(process.cwd())
+  }
+  const lstatSync_ = fs.lstatSync
+  const pw = new PathScurryWin32('C:\\a', { fs: { lstatSync } })
+  for (const p of ['D:\\x', '\\\\host\\share\\y']) {
+    const r = pw.cwd.resolve(p)
+    assert.notEqual(r.root, pw.root)
+    r.lstatSync()
+  }
+  assert.deepEqual(seen, ['D:\\x', '\\\\HOST\\SHARE\\y'])
+  assert.equal(pw.cwd.resolve('D:\\x').root.nocase, true)
+  const pc = new PathScurryWin32('C:\\a', { nocase: false })
+  assert.equal(pc.cwd.resolve('D:\\x').root.nocase, false)
+})
+
+test('chdir', async () => {
+  const ps = new PathScurry()
+  const oldCwd = ps.cwd
+  const a = ps.cwd.resolve('a')
+
+  const oldRoot = ps.root
+  const rfp = oldRoot.fullpath()
+  const rfpp = oldRoot.fullpathPosix()
+  assert.equal(oldRoot.relative(), rfp)
+  assert.equal(oldRoot.relativePosix(), rfpp)
+
+  assert.equal(a.relative(), 'a')
+  assert.equal(a.relativePosix(), 'a')
+  const bc = a.resolve('b/c')
+  assert.equal(bc.relativePosix(), 'a/b/c')
+  const p = ps.cwd.resolve('..')
+  assert.equal(p.relative(), '..')
+
+  ps.chdir('x')
+  assert.equal(a.relativePosix(), '../a')
+  assert.equal(a.relative(), `..${ps.sep}a`)
+  assert.equal(bc.relativePosix(), '../a/b/c')
+  assert.equal(p.relative(), `..${ps.sep}..`)
+  assert.equal(p.relativePosix(), `../..`)
+  assert.equal(ps.cwd.resolve('..'), oldCwd)
+  assert.equal(oldCwd.relative(), '..')
+  assert.equal(oldCwd.relativePosix(), '..')
+
+  assert.equal(ps.root, oldRoot, 'root unchanged')
+  assert.equal(ps.root.fullpath(), rfp, 'root fullpath unchanged')
+  assert.equal(
+    ps.root.fullpathPosix(),
+    rfpp,
+    'root fullpathPosix unchanged',
+  )
+  assert.equal(ps.root.relative(), rfp, 'root relative unchanged')
+  assert.equal(
+    ps.root.relativePosix(),
+    rfpp,
+    'root relativePosix unchanged',
+  )
+
+  // now change to somewhere a bit more different
+  ps.chdir(ps.cwd.resolve('../../i/j/k/l'))
+  assert.equal(
+    oldCwd.relative(),
+    relative(ps.cwd.fullpath(), oldCwd.fullpath()),
+  )
+  assert.equal(a.relative(), relative(ps.cwd.fullpath(), a.fullpath()))
+  assert.equal(bc.relative(), relative(ps.cwd.fullpath(), bc.fullpath()))
+
+  // verify no-op changes nothing
+  const expect = {
+    newCwd: ps.cwd.fullpath(),
+    oldcwdf: oldCwd.fullpath(),
+    oldcwdr: oldCwd.relative(),
+    oldcwdrp: oldCwd.relativePosix(),
+    ar: a.relative(),
+    arp: a.relativePosix(),
+    rr: oldRoot.relative(),
+    rrp: oldRoot.relativePosix(),
+  }
+  ps.chdir(ps.cwd.fullpath())
+  assert.deepEqual(
+    {
+      newCwd: ps.cwd.fullpath(),
+      oldcwdf: oldCwd.fullpath(),
+      oldcwdr: oldCwd.relative(),
+      oldcwdrp: oldCwd.relativePosix(),
+      ar: a.relative(),
+      arp: a.relativePosix(),
+      rr: oldRoot.relative(),
+      rrp: oldRoot.relativePosix(),
+    },
+    expect,
+  )
+})
+
+describe('link targets in multiply nested symlinks', () => {
+  const cwd = testdir({
+    dir_baz: {
+      bar: symlink('../dir_bar'),
+    },
+    dir_bar: {
+      foo: symlink('../dir_foo'),
+    },
+    dir_foo: {
+      'foo.txt': 'hello',
+    },
+  })
+  test('async', async () => {
+    const p = new PathScurry(cwd)
+    const link = p.cwd.resolve('./dir_baz/bar/foo')
+    assert(await (await link.readlink())?.lstat(), 'found the link target')
+  })
+  test('sync', () => {
+    const p = new PathScurry(cwd)
+    const link = p.cwd.resolve('./dir_baz/bar/foo')
+    assert(link.readlinkSync()?.lstatSync(), 'found the link target')
+  })
+})
+
+test('walk rejects predicate errors', async () => {
+  const td = testdir({
+    direct: '',
+    nested: { file: '' },
+    links: { linked: symlink('../nested') },
+  })
+  for (const name of ['direct', 'nested', 'file']) {
+    const error = new Error(`filter failed at ${name}`)
+    await assert.rejects(
+      new PathScurry(td).walk({
+        filter: entry => {
+          if (entry.name === name) throw error
+          return true
+        },
+      }),
+      { message: error.message },
+    )
+  }
+  for (const follow of [false, true]) {
+    const error = new Error('walkFilter failed')
+    await assert.rejects(
+      new PathScurry(td).walk({
+        follow,
+        walkFilter: () => {
+          throw error
+        },
+      }),
+      { message: error.message },
+    )
+  }
+  const linkError = new Error('walkFilter failed on link target')
+  await assert.rejects(
+    new PathScurry(td + '/links').walk({
+      follow: true,
+      walkFilter: () => {
+        throw linkError
+      },
+    }),
+    { message: linkError.message },
+  )
+})
