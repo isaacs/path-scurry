@@ -35,7 +35,7 @@ t.test(
       ['C:..', 'C:\\foo'],
       ['C:x\\y', 'C:\\foo\\bar\\x\\y'],
       ['C:x/y', 'C:\\foo\\bar\\x\\y'],
-    ['C:d:x', 'C:\\foo\\bar\\d:x'],
+      ['C:d:x', 'C:\\foo\\bar\\d:x'],
     ]
     for (const [input, expected] of cases) {
       t.equal(scurry.cwd.resolve(input).fullpath(), expected, input)
@@ -64,16 +64,19 @@ t.test(
   },
 )
 
-t.test('drive-relative paths retain cwd after ancestor cache eviction', t => {
-  const scurry = new PathScurryWin32('C:\\foo\\bar', {
-    childrenCacheSize: 3,
-  })
-  for (let i = 0; i < 10; i++) scurry.root.child(`s${i}`).child('x')
-  t.equal(scurry.cwd.resolve('C:'), scurry.cwd)
-  t.equal(scurry.relative('C:'), '')
-  t.equal(scurry.relative('C:x'), 'x')
-  t.end()
-})
+t.test(
+  'drive-relative paths retain cwd after ancestor cache eviction',
+  t => {
+    const scurry = new PathScurryWin32('C:\\foo\\bar', {
+      childrenCacheSize: 3,
+    })
+    for (let i = 0; i < 10; i++) scurry.root.child(`s${i}`).child('x')
+    t.equal(scurry.cwd.resolve('C:'), scurry.cwd)
+    t.equal(scurry.relative('C:'), '')
+    t.equal(scurry.relative('C:x'), 'x')
+    t.end()
+  },
+)
 
 t.test('win32 drive-relative arguments use path.resolve semantics', t => {
   const cwd = 'C:\\foo\\bar'

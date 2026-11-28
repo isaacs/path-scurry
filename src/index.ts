@@ -1465,7 +1465,8 @@ export class PathWin32 extends PathBase {
   /** Resolve drive-relative paths before looking up the canonical root. */
   override resolve(path?: string): PathBase {
     if (path && driveRelative.test(path)) {
-      path = this.sameRoot(path.slice(0, 2) + this.sep) ?
+      path =
+        this.sameRoot(path.slice(0, 2) + this.sep) ?
           '.' + this.sep + path.slice(2)
         : win32.resolve(this.fullpath(), path)
     }

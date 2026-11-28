@@ -638,8 +638,7 @@ const run = async (fn: (done: () => void) => void) => {
 }
 
 const cases: () => (
-  | [string, (done: () => void) => void]
-  | string
+  [string, (done: () => void) => void] | string
 )[] = () => [
   'Fresh PathScurry.walk()',
   ['stream', pwWalkFreshStream],
