@@ -139,6 +139,8 @@ const longUncPrefix = /^[\\/]{2}\?[\\/]unc(?=[\\/][^\\/]+[\\/][^\\/])/i
 
 // windows paths are separated by either / or \
 const eitherSep = /[\\/]/
+// A drive letter without a following separator is relative to that drive.
+const driveRelative = /^[a-z]:(?:$|[^\\/])/i
 
 const UNKNOWN = 0 // may not even exist, for all we know
 const IFIFO = 0b0001
@@ -1460,6 +1462,16 @@ export class PathWin32 extends PathBase {
     )
   }
 
+  /** Resolve drive-relative paths before looking up the canonical root. */
+  override resolve(path?: string): PathBase {
+    if (path && driveRelative.test(path)) {
+      path = this.sameRoot(path.slice(0, 2) + this.sep) ?
+          '.' + this.sep + path.slice(2)
+        : win32.resolve(this.fullpath(), path)
+    }
+    return super.resolve(path)
+  }
+
   /**
    * @internal
    */
@@ -1660,7 +1672,7 @@ export abstract class PathScurryBase {
       cwd = fileURLToPath(cwd)
     }
     // resolve and split root, and then add to the store.
-    // this is the only time we call path.resolve()
+    // Resolve the initial cwd with the platform path implementation.
     const cwdPath = pathImpl.resolve(cwd)
     this.roots = Object.create(null)
     this.rootPath = this.parseRootPath(cwdPath)
@@ -2737,6 +2749,19 @@ export class PathScurryWin32 extends PathScurryBase {
     for (let p: PathBase | undefined = this.cwd; p; p = p.parent) {
       p.nocase = this.nocase
     }
+  }
+
+  /** Drive-relative arguments need Windows resolution before they can be joined. */
+  override resolve(...paths: string[]): string {
+    return paths.some(path => driveRelative.test(path)) ?
+        super.resolve(win32.resolve(this.cwd.fullpath(), ...paths))
+      : super.resolve(...paths)
+  }
+
+  override resolvePosix(...paths: string[]): string {
+    return paths.some(path => driveRelative.test(path)) ?
+        super.resolvePosix(win32.resolve(this.cwd.fullpath(), ...paths))
+      : super.resolvePosix(...paths)
   }
 
   /**
