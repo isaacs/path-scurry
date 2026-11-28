@@ -12,6 +12,8 @@ function syncCaller() {
 }
 
 async function* asyncIterate() {
+  // This measures the cost of for-await over a sync iterable.
+  // oxlint-disable-next-line typescript/await-thenable
   for await (const i of arr) {
     yield i
   }

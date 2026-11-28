@@ -55,8 +55,8 @@ class ItemTwo {
     this.store = store
   }
   getParent() {
-    return this.parent === undefined ?
-        undefined
+    return this.parent === undefined
+      ? undefined
       : this.store.items[this.parent]
   }
   getChildren() {
@@ -132,23 +132,23 @@ const fill = (
   width: number,
   parent: ItemOne | number,
 ) => {
-  //@ts-ignore
+  // @ts-expect-error: the store union has no shared item type
   const i = s.addItem(parent)
   // add w items, each with (count - 1)/w sub-children
   const c = count - 1
   const w = Math.min(c, width)
   for (let j = 0; j < w; j++) {
     const subc = j === 0 ? Math.ceil(c / w) : Math.floor(c / w)
-    //@ts-ignore
+    // @ts-expect-error: the store union has no shared item type
     fill(s, operation, subc, width, s.addItem(i))
   }
 
   if (operation === 'iterate') {
-    //@ts-ignore
+    // @ts-expect-error: the store union has no shared item type
     for (const c of s.getItem(i).getChildren()) {
-      //@ts-ignore
+      // @ts-expect-error: the store union has no shared item type
       const item = s.getItem(c)
-      if (item.parent !== i) {
+      if (item?.parent !== i) {
         throw new Error('broken tree')
       }
     }
@@ -156,9 +156,8 @@ const fill = (
 
   if (parent === undefined) {
     if (operation === 'walk') {
-      //@ts-ignore
-      function walk(i: any) {
-        //@ts-ignore
+      function walk(i: unknown) {
+        // @ts-expect-error: the store union has no shared item type
         for (const c of s.getItem(i).getChildren()) {
           walk(c)
         }

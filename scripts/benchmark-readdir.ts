@@ -23,7 +23,7 @@ console.log(`comparing performance against a naive fs readdir walk`)
 // especially since PathScurry uses fs.readdir() rather than opendir.
 
 import { walk, walkStream, walkSync } from '@nodelib/fs.walk'
-import { Dir, Dirent, opendirSync, writeFileSync } from 'fs'
+import { type Dir, type Dirent, opendirSync, writeFileSync } from 'fs'
 import { opendir, readdir } from 'fs/promises'
 import { mkdirpSync } from 'mkdirp'
 import { cpus } from 'os'
@@ -52,9 +52,8 @@ const sayCreating = () => {
   saidCreating = true
   process.stdout.write(`Creating ${max} file system entries...\r`)
 }
-const sayCreated =
-  process.stdout.isTTY ?
-    () => {
+const sayCreated = process.stdout.isTTY
+  ? () => {
       if (totalCreated % 1000 === 0) {
         process.stdout.write(
           `Creating ${max} file system entries...${totalCreated}          \r`,
@@ -63,12 +62,7 @@ const sayCreated =
     }
   : () => {}
 
-const setup = (
-  dir: string,
-  d: number = D,
-  c: number = C,
-  dirs: string[] = [],
-) => {
+const setup = (dir: string, d: number = D, c: number = C) => {
   if (d === D) sayCreating()
 
   mkdirpSync(dir)
@@ -98,7 +92,7 @@ const setup = (
   }
 
   for (let i = 0; i < c; i++) {
-    setup(`${dir}/${i}`, d - 1, c, dirs)
+    setup(`${dir}/${i}`, d - 1, c)
   }
 }
 
@@ -109,120 +103,120 @@ process.stdout.write('cleaning fixture...\r')
 // rimrafSync(dir)
 console.log('cleaning fixture...done!')
 
-import { Path, PathScurry } from '../dist/esm/index.js'
+import { type Path, PathScurry } from '../dist/esm/index.js'
 
-const fsWalkStream = (done: () => any) => {
+const fsWalkStream = (done: () => unknown) => {
   const stream = walkStream(dir)
   stream.on('end', done)
   stream.resume()
 }
 
-const fsWalkAsync = (done: () => any) => {
+const fsWalkAsync = (done: () => unknown) => {
   walk(dir, done)
 }
 
-const fsWalkSync = (done: () => any) => {
+const fsWalkSync = (done: () => unknown) => {
   walkSync(dir)
   done()
 }
 
-const pwWalkFreshAsync = (done: () => any) => {
-  new PathScurry(dir).walk().then(done)
+const pwWalkFreshAsync = (done: () => unknown) => {
+  void new PathScurry(dir).walk().then(done)
 }
-const pwWalkFreshSync = (done: () => any) => {
+const pwWalkFreshSync = (done: () => unknown) => {
   new PathScurry(dir).walkSync()
   done()
 }
-const pwWalkFreshIterateSync = (done: () => any) => {
+const pwWalkFreshIterateSync = (done: () => unknown) => {
   for (const _ of new PathScurry(dir).iterateSync()) {
   }
   done()
 }
-const pwWalkFreshStriterateSync = (done: () => any) => {
+const pwWalkFreshStriterateSync = (done: () => unknown) => {
   for (const _ of new PathScurry(dir).streamSync()) {
   }
   done()
 }
-// const pwWalkFreshForOf = (done: () => any) => {
+// const pwWalkFreshForOf = (done: () => unknown) => {
 //   for (const _ of new PathScurry(dir)) {
 //   }
 //   done()
 // }
-const pwWalkFreshIterate = (done: () => any) => {
+const pwWalkFreshIterate = (done: () => unknown) => {
   const x = async () => {
     for await (const _ of new PathScurry(dir).iterate()) {
     }
   }
-  x().then(done)
+  void x().then(done)
 }
-const pwWalkFreshStriterate = (done: () => any) => {
+const pwWalkFreshStriterate = (done: () => unknown) => {
   const x = async () => {
     for await (const _ of new PathScurry(dir).stream()) {
     }
   }
-  x().then(done)
+  void x().then(done)
 }
-// const pwWalkFreshForAwaitOf = (done: () => any) => {
+// const pwWalkFreshForAwaitOf = (done: () => unknown) => {
 //   const x = async () => {
 //     for await (const _ of new PathScurry(dir)) {
 //     }
 //   }
 //   x().then(done)
 // }
-const pwWalkFreshStream = (done: () => any) => {
+const pwWalkFreshStream = (done: () => unknown) => {
   new PathScurry(dir).stream().on('end', done).resume()
 }
-const pwWalkFreshStreamSync = (done: () => any) => {
+const pwWalkFreshStreamSync = (done: () => unknown) => {
   new PathScurry(dir).streamSync().resume()
   done()
 }
 
-const pwWalkReuseAsync = (done: () => any) => {
-  pwReuse.walk().then(done)
+const pwWalkReuseAsync = (done: () => unknown) => {
+  void pwReuse.walk().then(done)
 }
-const pwWalkReuseSync = (done: () => any) => {
+const pwWalkReuseSync = (done: () => unknown) => {
   pwReuse.walkSync()
   done()
 }
-const pwWalkReuseIterateSync = (done: () => any) => {
+const pwWalkReuseIterateSync = (done: () => unknown) => {
   for (const _ of pwReuse.iterateSync()) {
   }
   done()
 }
-// const pwWalkReuseForOf = (done: () => any) => {
+// const pwWalkReuseForOf = (done: () => unknown) => {
 //   for (const _ of pwReuse) {
 //   }
 //   done()
 // }
-const pwWalkReuseIterate = (done: () => any) => {
+const pwWalkReuseIterate = (done: () => unknown) => {
   const x = async () => {
     for await (const _ of pwReuse.iterate()) {
     }
   }
-  x().then(done)
+  void x().then(done)
 }
-// const pwWalkReuseForAwaitOf = (done: () => any) => {
+// const pwWalkReuseForAwaitOf = (done: () => unknown) => {
 //   const x = async () => {
 //     for await (const _ of pwReuse) {
 //     }
 //   }
 //   x().then(done)
 // }
-const pwWalkReuseStream = (done: () => any) => {
+const pwWalkReuseStream = (done: () => unknown) => {
   pwReuse.stream().on('end', done).resume()
 }
-const pwWalkReuseStreamSync = (done: () => any) => {
+const pwWalkReuseStreamSync = (done: () => unknown) => {
   pwReuse.streamSync().resume()
   done()
 }
-const pwWalkReuseStriterate = (done: () => any) => {
+const pwWalkReuseStriterate = (done: () => unknown) => {
   const x = async () => {
     for await (const _ of pwReuse.stream()) {
     }
   }
-  x().then(done)
+  void x().then(done)
 }
-const pwWalkReuseStriterateSync = (done: () => any) => {
+const pwWalkReuseStriterateSync = (done: () => unknown) => {
   for (const _ of pwReuse.streamSync()) {
   }
   done()
@@ -230,7 +224,7 @@ const pwWalkReuseStriterateSync = (done: () => any) => {
 
 const walkFreshPWSyncRecurse =
   (check: boolean = true) =>
-  (done: () => any) => {
+  (done: () => unknown) => {
     const pw = new PathScurry(dir)
     const walk = (p: Path) => {
       for (const path of pw.readdirSync(p)) {
@@ -243,7 +237,7 @@ const walkFreshPWSyncRecurse =
     done()
   }
 
-// const walkFreshPWSyncIterate = (done: () => any) => {
+// const walkFreshPWSyncIterate = (done: () => unknown) => {
 //   const pw = new PathScurry(dir)
 //   const walk = (p: PathBase) => {
 //     const paths: PathBase[] = [p]
@@ -260,9 +254,9 @@ const walkFreshPWSyncRecurse =
 
 const walkFreshPWCBRecurse =
   (check: boolean = true, zalgo: boolean = false) =>
-  (done: () => any) => {
+  (done: () => unknown) => {
     const pw = new PathScurry(dir)
-    const walk = async (path: Path, cb: () => any) => {
+    const walk = async (path: Path, cb: () => unknown) => {
       path.readdirCB((_er, entries) => {
         let len = entries.length
         if (!len) cb()
@@ -271,19 +265,19 @@ const walkFreshPWCBRecurse =
         }
         for (const e of entries) {
           if (!check || e.isDirectory()) {
-            walk(e, next)
+            void walk(e, next)
           } else {
             next()
           }
         }
       }, zalgo)
     }
-    walk(pw.cwd, done)
+    void walk(pw.cwd, done)
   }
 
 const walkFreshPWAsyncRecurse =
   (check: boolean = true) =>
-  (done: () => any) => {
+  (done: () => unknown) => {
     const pw = new PathScurry(dir)
     const walk = async (p: Path) => {
       const promises: Promise<void>[] = []
@@ -294,13 +288,13 @@ const walkFreshPWAsyncRecurse =
       }
       await Promise.all(promises)
     }
-    walk(pw.cwd).then(done)
+    void walk(pw.cwd).then(done)
   }
 
 // this is consistently slower than not using a stack
 // const walkFreshPWAsyncRecurseStack =
 //   (check: boolean = true) =>
-//   (done: () => any) => {
+//   (done: () => unknown) => {
 //     const stack: Path[] = []
 //     const pw = new PathScurry(dir)
 //     const walk = async (p: Path) => {
@@ -324,7 +318,7 @@ const walkFreshPWAsyncRecurse =
 //     Promise.all(workers).then(done)
 //   }
 
-// const walkFreshPWAsyncIterate = (done: () => any) => {
+// const walkFreshPWAsyncIterate = (done: () => unknown) => {
 //   const pw = new PathScurry(dir)
 //   const walk = async (p: PathBase) => {
 //     const paths: PathBase[] = [p]
@@ -340,7 +334,7 @@ const walkFreshPWAsyncRecurse =
 
 const walkReusePWAsyncRecurse =
   (check: boolean = true) =>
-  (done: () => any) => {
+  (done: () => unknown) => {
     const walk = async (p: Path) => {
       const promises: Promise<void>[] = []
       for (const path of await p.readdir()) {
@@ -350,13 +344,13 @@ const walkReusePWAsyncRecurse =
       }
       await Promise.all(promises)
     }
-    walk(pwReuse.cwd).then(done)
+    void walk(pwReuse.cwd).then(done)
   }
 
 const walkReusePWCBRecurse =
   (check: boolean = true, zalgo: boolean = false) =>
-  (done: () => any) => {
-    const walk = async (path: Path, cb: () => any) => {
+  (done: () => unknown) => {
+    const walk = async (path: Path, cb: () => unknown) => {
       path.readdirCB((_er, entries) => {
         let len = entries.length
         if (!len) cb()
@@ -365,20 +359,20 @@ const walkReusePWCBRecurse =
         }
         for (const e of entries) {
           if (!check || e.isDirectory()) {
-            walk(e, next)
+            void walk(e, next)
           } else {
             next()
           }
         }
       }, zalgo)
     }
-    walk(pwReuse.cwd, done)
+    void walk(pwReuse.cwd, done)
   }
 
 // this is consistently slower than not using a stack
 // const walkReusePWAsyncRecurseStack =
 //   (check: boolean = true) =>
-//   (done: () => any) => {
+//   (done: () => unknown) => {
 //     const stack: Path[] = []
 //     const pw = pwReuse
 //     const walk = async (p: Path) => {
@@ -403,7 +397,7 @@ const walkReusePWCBRecurse =
 //   }
 
 // consistently slower than recursive approach
-// const walkReusePWAsyncIterate = (done: () => any) => {
+// const walkReusePWAsyncIterate = (done: () => unknown) => {
 //   const walk = async (p: PathBase) => {
 //     const paths: PathBase[] = [p]
 //     let path: PathBase | undefined
@@ -418,7 +412,7 @@ const walkReusePWCBRecurse =
 
 const walkReusePWSyncRecurse =
   (check: boolean = true) =>
-  (done: () => any) => {
+  (done: () => unknown) => {
     const walk = (p: Path) => {
       for (const path of pwReuse.readdirSync(p)) {
         if (!check || path.isDirectory()) {
@@ -430,7 +424,7 @@ const walkReusePWSyncRecurse =
     done()
   }
 
-// const walkReusePWSyncIterate = (done: () => any) => {
+// const walkReusePWSyncIterate = (done: () => unknown) => {
 //   const walk = async (p: PathBase) => {
 //     const paths: PathBase[] = [p]
 //     let path: PathBase | undefined
@@ -448,7 +442,7 @@ const walkReusePWSyncRecurse =
 // causes the JS heap to overflow, every time.
 const walkFsReaddirAsyncRecurseStack =
   (check: boolean = true) =>
-  (done: () => any) => {
+  (done: () => unknown) => {
     const stack: string[] = []
     const walk = async (p: string) => {
       const entries = await readdir(p, { withFileTypes: true }).catch(
@@ -471,11 +465,11 @@ const walkFsReaddirAsyncRecurseStack =
     for (let i = 0; i < limit; i++) {
       workers.push(process())
     }
-    Promise.all(workers).then(done)
+    void Promise.all(workers).then(done)
   }
 
 // this one always crashes, very frustrating
-// const walkFsReaddirAsyncRecurse = (done: () => any) => {
+// const walkFsReaddirAsyncRecurse = (done: () => unknown) => {
 //   const walk = async (p: string) => {
 //     const entries = await readdir(dir, { withFileTypes: true })
 //     const promises: Promise<void>[] = []
@@ -489,7 +483,7 @@ const walkFsReaddirAsyncRecurseStack =
 //   walk(dir).then(done)
 // }
 //
-// const walkFsReaddirAsyncIterate = (done: () => any) => {
+// const walkFsReaddirAsyncIterate = (done: () => unknown) => {
 //   const walk = async (p: string) => {
 //     const paths: string[] = [p]
 //     for (const path of paths) {
@@ -504,7 +498,7 @@ const walkFsReaddirAsyncRecurseStack =
 //   walk(dir).then(done)
 // }
 //
-// const walkFsReaddirSyncRecurse = (done: () => any) => {
+// const walkFsReaddirSyncRecurse = (done: () => unknown) => {
 //   const walk = (p: string) => {
 //     let entries: Dirent[]
 //     try {
@@ -522,7 +516,7 @@ const walkFsReaddirAsyncRecurseStack =
 
 const walkFsOpendirAsyncRecurse =
   (check: boolean = true) =>
-  (done: () => any) => {
+  (done: () => unknown) => {
     const walk = async (p: string) => {
       const dir = await opendir(p).catch(() => [])
       const promises: Promise<void>[] = []
@@ -533,10 +527,10 @@ const walkFsOpendirAsyncRecurse =
       }
       await Promise.all(promises)
     }
-    walk(dir).then(done)
+    void walk(dir).then(done)
   }
 
-// const walkFsReaddirSyncIterate = (done: () => any) => {
+// const walkFsReaddirSyncIterate = (done: () => unknown) => {
 //   const walk = (p: string) => {
 //     const paths: string[] = [p]
 //     let path: string | undefined
@@ -558,7 +552,7 @@ const walkFsOpendirAsyncRecurse =
 
 const walkFsOpendirSyncRecurse =
   (check: boolean = true) =>
-  (done: () => any) => {
+  (done: () => unknown) => {
     const walk = (p: string) => {
       let dir: Dir
       try {
@@ -579,7 +573,7 @@ const walkFsOpendirSyncRecurse =
     done()
   }
 
-// const walkFsOpendirAsyncIterate = (done: () => any) => {
+// const walkFsOpendirAsyncIterate = (done: () => unknown) => {
 //   const walk = async (p: string) => {
 //     const paths: string[] = [resolve(dir, p)]
 //     let path: string | undefined
@@ -594,7 +588,7 @@ const walkFsOpendirSyncRecurse =
 //   walk(dir).then(done)
 // }
 //
-// const walkFsOpendirSyncIterate = (done: () => any) => {
+// const walkFsOpendirSyncIterate = (done: () => unknown) => {
 //   const walk = (p: string) => {
 //     const paths: string[] = [resolve(dir, p)]
 //     let path: string | undefined
@@ -616,7 +610,7 @@ const walkFsOpendirSyncRecurse =
 
 const N = 1
 const run = async (fn: (done: () => void) => void) => {
-  gc && gc()
+  gc?.()
   const start = performance.now()
   const e = start + 3000
   let count = 0
@@ -632,13 +626,14 @@ const run = async (fn: (done: () => void) => void) => {
     count += N * totalCreated
   }
   const elapsed = performance.now() - start
-  gc && gc()
+  gc?.()
   const score = count / elapsed
   return score
 }
 
 const cases: () => (
-  [string, (done: () => void) => void] | string
+  | [string, (done: () => void) => void]
+  | string
 )[] = () => [
   'Fresh PathScurry.walk()',
   ['stream', pwWalkFreshStream],
@@ -750,4 +745,4 @@ const main = async () => {
   }
 }
 
-main()
+void main()

@@ -15,8 +15,8 @@
 !/test
 !/.gitignore
 !/.github
-!/.prettierignore
 !/.gitattributes
 !/tsconfig*.json
 !/typedoc.json
-!/.prettier*
+!/.oxlintrc.json
+!/.oxfmtrc.json

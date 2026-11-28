@@ -43,7 +43,7 @@ export interface FSOption {
   readdir?: (
     path: string,
     options: { withFileTypes: true },
-    cb: (er: NodeJS.ErrnoException | null, entries?: Dirent[]) => any,
+    cb: (er: NodeJS.ErrnoException | null, entries?: Dirent[]) => unknown,
   ) => void
   readdirSync?: (
     path: string,
@@ -59,9 +59,9 @@ export interface FSOption {
     ) => Promise<Dirent[]>
     readlink?: (path: string) => Promise<string>
     realpath?: (path: string) => Promise<string>
-    [k: string]: any
+    [k: string]: unknown
   }
-  [k: string]: any
+  [k: string]: unknown
 }
 
 interface FSValue {
@@ -69,7 +69,7 @@ interface FSValue {
   readdir: (
     path: string,
     options: { withFileTypes: true },
-    cb: (er: NodeJS.ErrnoException | null, entries?: Dirent[]) => any,
+    cb: (er: NodeJS.ErrnoException | null, entries?: Dirent[]) => unknown,
   ) => void
   readdirSync: (path: string, options: { withFileTypes: true }) => Dirent[]
   readlinkSync: (path: string) => string
@@ -82,9 +82,9 @@ interface FSValue {
     ) => Promise<Dirent[]>
     readlink: (path: string) => Promise<string>
     realpath: (path: string) => Promise<string>
-    [k: string]: any
+    [k: string]: unknown
   }
-  [k: string]: any
+  [k: string]: unknown
 }
 
 const defaultFS: FSValue = {
@@ -103,16 +103,16 @@ const defaultFS: FSValue = {
 
 // if they just gave us require('fs') then use our default
 const fsFromOption = (fsOption?: FSOption): FSValue =>
-  !fsOption || fsOption === defaultFS || fsOption === actualFS ?
-    defaultFS
-  : {
-      ...defaultFS,
-      ...fsOption,
-      promises: {
-        ...defaultFS.promises,
-        ...fsOption.promises,
-      },
-    }
+  !fsOption || fsOption === defaultFS || fsOption === actualFS
+    ? defaultFS
+    : {
+        ...defaultFS,
+        ...fsOption,
+        promises: {
+          ...defaultFS.promises,
+          ...fsOption.promises,
+        },
+      }
 
 // turn something like //?/c:/ into c:\, and //?/UNC/host/share/ or
 // //host/share into \\host\share\
@@ -184,14 +184,21 @@ const ENOCHILD = ENOTDIR | ENOENT | ENOREALPATH
 const TYPEMASK = 0b0011_1111_1111
 
 const entToType = (s: Dirent | Stats) =>
-  s.isFile() ? IFREG
-  : s.isDirectory() ? IFDIR
-  : s.isSymbolicLink() ? IFLNK
-  : s.isCharacterDevice() ? IFCHR
-  : s.isBlockDevice() ? IFBLK
-  : s.isSocket() ? IFSOCK
-  : s.isFIFO() ? IFIFO
-  : UNKNOWN
+  s.isFile()
+    ? IFREG
+    : s.isDirectory()
+      ? IFDIR
+      : s.isSymbolicLink()
+        ? IFLNK
+        : s.isCharacterDevice()
+          ? IFCHR
+          : s.isBlockDevice()
+            ? IFBLK
+            : s.isSocket()
+              ? IFSOCK
+              : s.isFIFO()
+                ? IFIFO
+                : UNKNOWN
 
 // normalize unicode path names
 const normalizeCache = new LRUCache<string, string>({ max: 2 ** 12 })
@@ -471,11 +478,7 @@ export abstract class PathBase implements Dirent {
     this.#relative = opts.relative
     this.#relativePosix = opts.relativePosix
     this.parent = opts.parent
-    if (this.parent) {
-      this.#fs = this.parent.#fs
-    } else {
-      this.#fs = fsFromOption(opts.fs)
-    }
+    this.#fs = this.parent ? this.parent.#fs : fsFromOption(opts.fs)
   }
 
   /**
@@ -529,14 +532,15 @@ export abstract class PathBase implements Dirent {
     const rootPath = this.getRootString(path)
     const dir = path.substring(rootPath.length)
     const dirParts = dir.split(this.splitSep)
-    const result: PathBase =
-      rootPath ?
-        this.getRoot(rootPath).#resolveParts(dirParts)
+    const result: PathBase = rootPath
+      ? this.getRoot(rootPath).#resolveParts(dirParts)
       : this.#resolveParts(dirParts)
     return result
   }
 
   #resolveParts(dirParts: string[]) {
+    // p is a cursor that starts at this Path, not an alias for it.
+    // oxlint-disable-next-line typescript/no-this-alias
     let p: PathBase = this
     for (const part of dirParts) {
       p = p.child(part)
@@ -586,8 +590,9 @@ export abstract class PathBase implements Dirent {
 
     // find the child
     const children = this.children()
-    const name =
-      this.nocase ? normalizeNocase(pathPart) : normalize(pathPart)
+    const name = this.nocase
+      ? normalizeNocase(pathPart)
+      : normalize(pathPart)
     for (const p of children) {
       if (p.#matchName === name) {
         return p
@@ -598,8 +603,9 @@ export abstract class PathBase implements Dirent {
     // actually exist.  If we know the parent isn't a dir, then
     // in fact it CAN'T exist.
     const s = this.parent ? this.sep : ''
-    const fullpath =
-      this.#fullpath ? this.#fullpath + s + pathPart : undefined
+    const fullpath = this.#fullpath
+      ? this.#fullpath + s + pathPart
+      : undefined
     const pchild = this.newChild(pathPart, UNKNOWN, {
       ...opts,
       parent: this,
@@ -681,11 +687,7 @@ export abstract class PathBase implements Dirent {
     if (this.sep === '/') return (this.#fullpathPosix = this.fullpath())
     if (!this.parent) {
       const p = this.fullpath().replace(/\\/g, '/')
-      if (/^[a-z]:\//i.test(p)) {
-        return (this.#fullpathPosix = `//?/${p}`)
-      } else {
-        return (this.#fullpathPosix = p)
-      }
+      return (this.#fullpathPosix = /^[a-z]:\//i.test(p) ? `//?/${p}` : p)
     }
     const p = this.parent
     const pfpp = p.fullpathPosix()
@@ -709,17 +711,23 @@ export abstract class PathBase implements Dirent {
   }
 
   getType(): Type {
-    return (
-      this.isUnknown() ? 'Unknown'
-      : this.isDirectory() ? 'Directory'
-      : this.isFile() ? 'File'
-      : this.isSymbolicLink() ? 'SymbolicLink'
-      : this.isFIFO() ? 'FIFO'
-      : this.isCharacterDevice() ? 'CharacterDevice'
-      : this.isBlockDevice() ? 'BlockDevice'
-      : /* c8 ignore start */ this.isSocket() ? 'Socket'
-      : 'Unknown'
-    )
+    return this.isUnknown()
+      ? 'Unknown'
+      : this.isDirectory()
+        ? 'Directory'
+        : this.isFile()
+          ? 'File'
+          : this.isSymbolicLink()
+            ? 'SymbolicLink'
+            : this.isFIFO()
+              ? 'FIFO'
+              : this.isCharacterDevice()
+                ? 'CharacterDevice'
+                : this.isBlockDevice()
+                  ? 'BlockDevice'
+                  : /* c8 ignore start */ this.isSocket()
+                    ? 'Socket'
+                    : 'Unknown'
     /* c8 ignore stop */
   }
 
@@ -868,8 +876,8 @@ export abstract class PathBase implements Dirent {
    * directly.
    */
   isNamed(n: string): boolean {
-    return !this.nocase ?
-        this.#matchName === normalize(n)
+    return !this.nocase
+      ? this.#matchName === normalize(n)
       : this.#matchName === normalizeNocase(n)
   }
 
@@ -1051,8 +1059,9 @@ export abstract class PathBase implements Dirent {
   #readdirMaybePromoteChild(e: Dirent, c: Children): PathBase | undefined {
     for (let p = c.provisional; p < c.length; p++) {
       const pchild = c[p]
-      const name =
-        this.nocase ? normalizeNocase(e.name) : normalize(e.name)
+      const name = this.nocase
+        ? normalizeNocase(e.name)
+        : normalize(e.name)
       if (name !== pchild!.#matchName) {
         continue
       }
@@ -1174,7 +1183,7 @@ export abstract class PathBase implements Dirent {
   #onReaddirCB: ((
     er: NodeJS.ErrnoException | null,
     entries: Path[],
-  ) => any)[] = []
+  ) => unknown)[] = []
   #readdirCBInFlight: boolean = false
   #callOnReaddirCB(children: Path[]) {
     this.#readdirCBInFlight = false
@@ -1200,7 +1209,7 @@ export abstract class PathBase implements Dirent {
    * zalgo at your peril, the dark pony lord is devious and unforgiving.
    */
   readdirCB(
-    cb: (er: NodeJS.ErrnoException | null, entries: PathBase[]) => any,
+    cb: (er: NodeJS.ErrnoException | null, entries: PathBase[]) => unknown,
     allowZalgo: boolean = false,
   ): void {
     if (!this.canReaddir()) {
@@ -1229,11 +1238,10 @@ export abstract class PathBase implements Dirent {
     const fullpath = this.fullpath()
     this.#fs.readdir(fullpath, { withFileTypes: true }, (er, entries) => {
       if (er) {
-        this.#readdirFail((er as NodeJS.ErrnoException).code)
+        this.#readdirFail(er.code)
         children.provisional = 0
       } else {
-        // if we didn't get an error, we always get entries.
-        //@ts-ignore
+        // @ts-expect-error: entries is always set when there is no error
         for (const e of entries) {
           this.#readdirAddChild(e, children)
         }
@@ -1395,8 +1403,10 @@ export abstract class PathBase implements Dirent {
 
     const changed = new Set<PathBase>([])
     let rp = []
+    // p is a cursor that starts at this Path, not an alias for it.
+    // oxlint-disable-next-line typescript/no-this-alias
     let p: PathBase = this
-    while (p && p.parent) {
+    while (p.parent) {
       changed.add(p)
       p.#relative = rp.join(this.sep)
       p.#relativePosix = rp.join('/')
@@ -1405,7 +1415,7 @@ export abstract class PathBase implements Dirent {
     }
     // now un-memoize parents of old cwd
     p = oldCwd
-    while (p && p.parent && !changed.has(p)) {
+    while (p.parent && !changed.has(p)) {
       p.#relative = undefined
       p.#relativePosix = undefined
       p = p.parent
@@ -1423,7 +1433,7 @@ export class PathWin32 extends PathBase {
   /**
    * Separator for generating path strings.
    */
-  sep: '\\' = '\\'
+  sep = '\\' as const
   /**
    * Separator for parsing path strings.
    */
@@ -1465,9 +1475,8 @@ export class PathWin32 extends PathBase {
   /** Resolve drive-relative paths before looking up the canonical root. */
   override resolve(path?: string): PathBase {
     if (path && driveRelative.test(path)) {
-      path =
-        this.sameRoot(path.slice(0, 2) + this.sep) ?
-          '.' + this.sep + path.slice(2)
+      path = this.sameRoot(path.slice(0, 2) + this.sep)
+        ? '.' + this.sep + path.slice(2)
         : win32.resolve(this.fullpath(), path)
     }
     return super.resolve(path)
@@ -1522,11 +1531,11 @@ export class PathPosix extends PathBase {
   /**
    * separator for parsing path strings
    */
-  splitSep: '/' = '/'
+  splitSep = '/' as const
   /**
    * separator for generating path strings
    */
-  sep: '/' = '/'
+  sep = '/' as const
 
   /**
    * Do not create new Path objects directly.  They should always be accessed
@@ -1938,7 +1947,7 @@ export abstract class PathScurryBase {
       opts = entry
       entry = this.cwd
     }
-    const { withFileTypes = true } = opts
+    const { withFileTypes } = opts
     if (!entry.canReaddir()) {
       return []
     } else if (withFileTypes) {
@@ -2527,7 +2536,7 @@ export abstract class PathScurryBase {
               }
             }
             if (promises.length) {
-              Promise.all(promises).then(() =>
+              void Promise.all(promises).then(() =>
                 onReaddir(null, entries, true),
               )
               return
@@ -2734,7 +2743,7 @@ export class PathScurryWin32 extends PathScurryBase {
   /**
    * separator for generating path strings
    */
-  sep: '\\' = '\\'
+  sep = '\\' as const
 
   constructor(
     cwd: URL | string = process.cwd(),
@@ -2754,14 +2763,14 @@ export class PathScurryWin32 extends PathScurryBase {
 
   /** Drive-relative arguments need Windows resolution before they can be joined. */
   override resolve(...paths: string[]): string {
-    return paths.some(path => driveRelative.test(path)) ?
-        super.resolve(win32.resolve(this.cwd.fullpath(), ...paths))
+    return paths.some(path => driveRelative.test(path))
+      ? super.resolve(win32.resolve(this.cwd.fullpath(), ...paths))
       : super.resolve(...paths)
   }
 
   override resolvePosix(...paths: string[]): string {
-    return paths.some(path => driveRelative.test(path)) ?
-        super.resolvePosix(win32.resolve(this.cwd.fullpath(), ...paths))
+    return paths.some(path => driveRelative.test(path))
+      ? super.resolvePosix(win32.resolve(this.cwd.fullpath(), ...paths))
       : super.resolvePosix(...paths)
   }
 
@@ -2811,7 +2820,7 @@ export class PathScurryPosix extends PathScurryBase {
   /**
    * separator for generating path strings
    */
-  sep: '/' = '/'
+  sep = '/' as const
   constructor(
     cwd: URL | string = process.cwd(),
     opts: PathScurryOpts = {},
@@ -2887,7 +2896,9 @@ export const PathScurry:
   | typeof PathScurryWin32
   | typeof PathScurryDarwin
   | typeof PathScurryPosix =
-  process.platform === 'win32' ? PathScurryWin32
-  : process.platform === 'darwin' ? PathScurryDarwin
-  : PathScurryPosix
+  process.platform === 'win32'
+    ? PathScurryWin32
+    : process.platform === 'darwin'
+      ? PathScurryDarwin
+      : PathScurryPosix
 export type PathScurry = PathScurryBase | InstanceType<typeof PathScurry>

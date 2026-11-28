@@ -24,7 +24,7 @@ console.log('Testing performance compared with path.resolve()')
 
 import { posix } from 'path'
 import {
-  PathBase,
+  type PathBase,
   PathScurryPosix,
   PathScurryWin32,
 } from '../dist/esm/index.js'
@@ -46,22 +46,22 @@ const replaceRandom = ([s, t]: [s: string, t?: string]): [
   string,
   string | undefined,
 ] =>
-  (s && s.includes('${RANDOM}')) || (t && t.includes('${RANDOM}')) ?
-    [
-      s && s.replace(/\$\{RANDOM\}/, String(Math.random())),
-      t && t.replace(/\$\{RANDOM\}/, String(Math.random())),
-    ]
-  : [s, t]
+  s.includes('${RANDOM}') || t?.includes('${RANDOM}')
+    ? [
+        s.replace(/\$\{RANDOM\}/, String(Math.random())),
+        t?.replace(/\$\{RANDOM\}/, String(Math.random())),
+      ]
+    : [s, t]
 let modInc = 0
 const replaceMod = ([s, t]: [s: string, t?: string]): [
   string,
   string | undefined,
 ] => {
   modInc = (modInc + 1) % 10
-  return (s && s.includes('${MOD}')) || (t && t.includes('${MOD}')) ?
-      [
-        s && s.replace(/\$\{MOD\}/, String(modInc)),
-        t && t.replace(/\$\{MOD\}/, String(modInc)),
+  return s.includes('${MOD}') || t?.includes('${MOD}')
+    ? [
+        s.replace(/\$\{MOD\}/, String(modInc)),
+        t?.replace(/\$\{MOD\}/, String(modInc)),
       ]
     : [s, t]
 }
@@ -70,7 +70,7 @@ const run = (
   s: string,
   t?: string,
 ) => {
-  gc && gc()
+  gc?.()
   const start = performance.now()
   const e = start + 1000
   let count = 0
@@ -108,9 +108,10 @@ const cases = [
   [mod, abs],
   [abs, mod],
 ] as const
-const { format } = new Intl.NumberFormat('en', {
+const numberFormat = new Intl.NumberFormat('en', {
   maximumFractionDigits: 2,
 })
+const format = (n: number) => numberFormat.format(n)
 for (const [s, t] of cases) {
   process.stderr.write('.')
   const prwin = run(pathWinResolve, s, t)

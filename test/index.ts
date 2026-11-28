@@ -1,24 +1,24 @@
 import * as fs from 'fs'
-import { lstatSync, readdirSync, writeFileSync, Stats } from 'fs'
+import { lstatSync, readdirSync, writeFileSync, type Stats } from 'fs'
 import * as fsp from 'fs/promises'
 import { lstat } from 'fs/promises'
 import { basename, relative, resolve, win32 } from 'path'
 import { rimrafSync } from 'rimraf'
-import t, { Test } from 'tap'
+import t, { type Test } from 'tap'
 import { pathToFileURL } from 'url'
 import { normalizePaths } from './fixtures/normalize-paths.js'
 
 import {
-  FSOption,
+  type FSOption,
   Path,
-  PathBase,
+  type PathBase,
   PathPosix,
   PathScurry,
   PathScurryDarwin,
   PathScurryPosix,
   PathScurryWin32,
   PathWin32,
-  WalkOptions,
+  type WalkOptions,
 } from '../dist/esm/index.js'
 
 t.formatSnapshot = (o: any) =>
@@ -1169,13 +1169,13 @@ t.test('walking', async t => {
         for (const follow of [false, undefined, true]) {
           for (const reuse of [false, true]) {
             const opts: WalkOptions | undefined =
-              !follow && !walkFilter && !filter && !optFirst ?
-                undefined
-              : {
-                  follow,
-                  filter,
-                  walkFilter,
-                }
+              !follow && !walkFilter && !filter && !optFirst
+                ? undefined
+                : {
+                    follow,
+                    filter,
+                    walkFilter,
+                  }
             const name = [
               `follow=${follow}`,
               `filter=${!!filter}`,
@@ -1185,9 +1185,9 @@ t.test('walking', async t => {
               let pw = new PathScurry(td)
               // if not following, then just take the default args when we
               // walk to get the entries, to cover that code path.
-              const syncWalk =
-                opts ?
-                  optFirst ? pw.walkSync({ ...opts, withFileTypes: true })
+              const syncWalk = opts
+                ? optFirst
+                  ? pw.walkSync({ ...opts, withFileTypes: true })
                   : pw.walkSync('', { ...opts, withFileTypes: true })
                 : pw.walkSync()
               const entries = new Set<PathBase>()
@@ -1207,7 +1207,7 @@ t.test('walking', async t => {
                 if (!reuse) pw = new PathScurry(td)
                 const found = new Set<string>()
                 for (const path of pw.walkSync('', {
-                  ...(opts || {}),
+                  ...opts,
                   withFileTypes,
                 })) {
                   found.add(path)
@@ -1217,9 +1217,9 @@ t.test('walking', async t => {
 
               t.test('async walk, objects', async t => {
                 if (!reuse) pw = new PathScurry(td)
-                const w =
-                  opts ?
-                    optFirst ? pw.walk({ ...opts, withFileTypes: true })
+                const w = opts
+                  ? optFirst
+                    ? pw.walk({ ...opts, withFileTypes: true })
                     : pw.walk('', { ...opts, withFileTypes: true })
                   : pw.walk()
                 const found = new Set<Path>()
@@ -1236,7 +1236,7 @@ t.test('walking', async t => {
                 const found = new Set<string>()
                 if (!reuse) pw = new PathScurry(td)
                 for (const path of await pw.walk('', {
-                  ...(opts || {}),
+                  ...opts,
                   withFileTypes,
                 })) {
                   found.add(path)
@@ -1274,10 +1274,9 @@ t.test('walking', async t => {
 
               t.test('iterateSync', async t => {
                 if (!reuse) pw = new PathScurry(td)
-                const f =
-                  opts ?
-                    optFirst ?
-                      pw.iterateSync({ ...opts, withFileTypes: true })
+                const f = opts
+                  ? optFirst
+                    ? pw.iterateSync({ ...opts, withFileTypes: true })
                     : pw.iterateSync('', { ...opts, withFileTypes: true })
                   : pw.iterateSync()
                 const found = new Set<Path>()
@@ -1293,7 +1292,7 @@ t.test('walking', async t => {
                 if (!reuse) pw = new PathScurry(td)
                 const found = new Set<string>()
                 for (const path of pw.iterateSync('', {
-                  ...(opts || {}),
+                  ...opts,
                   withFileTypes,
                 })) {
                   found.add(path)
@@ -1306,9 +1305,9 @@ t.test('walking', async t => {
 
               t.test('async iterate', async t => {
                 if (!reuse) pw = new PathScurry(td)
-                const f =
-                  opts ?
-                    optFirst ? pw.iterate({ ...opts, withFileTypes: true })
+                const f = opts
+                  ? optFirst
+                    ? pw.iterate({ ...opts, withFileTypes: true })
                     : pw.iterate('', { ...opts, withFileTypes: true })
                   : pw.iterate()
                 let found = new Set<Path>()
@@ -1325,7 +1324,7 @@ t.test('walking', async t => {
                 if (!reuse) pw = new PathScurry(td)
                 const found = new Set<string>()
                 for await (const path of pw.iterate('', {
-                  ...(opts || {}),
+                  ...opts,
                   withFileTypes,
                 })) {
                   if (!paths.has(path)) {
@@ -1342,9 +1341,9 @@ t.test('walking', async t => {
               t.test('stream', async t => {
                 if (!reuse) pw = new PathScurry(td)
                 const found = new Set<Path>()
-                const stream =
-                  opts ?
-                    optFirst ? pw.stream({ ...opts, withFileTypes: true })
+                const stream = opts
+                  ? optFirst
+                    ? pw.stream({ ...opts, withFileTypes: true })
                     : pw.stream('', { ...opts, withFileTypes: true })
                   : pw.stream()
                 stream.on('data', path => {
@@ -1361,7 +1360,7 @@ t.test('walking', async t => {
                 if (!reuse) pw = new PathScurry(td)
                 const found = new Set<string>()
                 const stream = pw.stream('', {
-                  ...(opts || {}),
+                  ...opts,
                   withFileTypes,
                 })
                 stream.on('data', path => {
@@ -1377,10 +1376,9 @@ t.test('walking', async t => {
               t.test('streamSync', async t => {
                 if (!reuse) pw = new PathScurry(td)
                 const found = new Set<Path>()
-                const stream =
-                  opts ?
-                    optFirst ?
-                      pw.streamSync({ ...opts, withFileTypes: true })
+                const stream = opts
+                  ? optFirst
+                    ? pw.streamSync({ ...opts, withFileTypes: true })
                     : pw.streamSync('', { ...opts, withFileTypes: true })
                   : pw.streamSync()
                 stream.on('data', path => {
@@ -1396,7 +1394,7 @@ t.test('walking', async t => {
                 if (!reuse) pw = new PathScurry(td)
                 const found = new Set<string>()
                 const stream = pw.streamSync('', {
-                  ...(opts || {}),
+                  ...opts,
                   withFileTypes,
                 })
                 stream.on('data', path => {
