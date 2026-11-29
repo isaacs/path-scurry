@@ -17,6 +17,7 @@ import { normalizePaths } from './fixtures/normalize-paths.js'
 import { symlink, testdir } from './fixtures/testdir.js'
 
 import {
+  DirEntries,
   type FSOption,
   Path,
   type PathBase,
@@ -2067,5 +2068,310 @@ describe('directory with enough entries for a name index', () => {
     assert.equal(missing.isUnknown(), true)
     assert.equal(pw.cwd.resolve('missing'), missing)
     assert.deepEqual(await pw.readdir(), entries)
+  })
+})
+
+describe('lazy directory entries', () => {
+  const files = {
+    file: '',
+    dir: { x: '' },
+    link: symlink('dir'),
+    'caf\u00e9': '',
+  }
+  const names = Object.keys(files).sort()
+  const namesOf = (entries: DirEntries) => {
+    const list: string[] = []
+    for (let i = 0; i < entries.length; i++) list.push(entries.name(i))
+    return list.sort()
+  }
+  const find = (entries: DirEntries, name: string) => {
+    for (let i = 0; i < entries.length; i++) {
+      if (entries.name(i) === name) return i
+    }
+    throw new Error(`no entry named ${name}`)
+  }
+  const lazyCB = (p: PathBase, allowZalgo?: boolean) =>
+    new Promise<DirEntries>(res => p.readdirLazyCB(res, allowZalgo))
+
+  test('names and types, with no Path objects', () => {
+    const pw = new PathScurry(testdir(files))
+    const entries = pw.cwd.readdirLazySync()
+    assert.equal(entries instanceof DirEntries, true)
+    assert.equal(entries.dir, pw.cwd)
+    assert.equal(entries.length, 4)
+    assert.deepEqual(namesOf(entries), names)
+    assert.equal(pw.cwd.calledReaddir(), true)
+    const types = ['file', 'dir', 'link'].map(name => {
+      const i = find(entries, name)
+      return [
+        entries.isUnknown(i),
+        entries.isDirectory(i),
+        entries.isSymbolicLink(i),
+        entries.canReaddir(i),
+        entries.cached(i),
+      ]
+    })
+    assert.deepEqual(types, [
+      [false, false, false, false, undefined],
+      [false, true, false, true, undefined],
+      [false, false, true, true, undefined],
+    ])
+  })
+
+  test('isNamed', () => {
+    const pw = new PathScurry(testdir(files), { nocase: false })
+    const entries = pw.cwd.readdirLazySync()
+    const file = find(entries, 'file')
+    const cafe = find(entries, 'caf\u00e9')
+    assert.equal(entries.isNamed(file, 'file'), true)
+    assert.equal(entries.isNamed(file, 'FILE'), false)
+    assert.equal(entries.isNamed(cafe, 'FILE'), false)
+    assert.equal(entries.isNamed(cafe, 'cafe\u0301'), true)
+    assert.equal(entries.isNamed(file, 'cafe\u0301'), false)
+    assert.equal(entries.cached(file), undefined)
+    assert.equal(entries.cached(cafe), undefined)
+
+    const nocase = new PathScurry(pw.cwd.fullpath(), { nocase: true })
+    const folded = nocase.cwd.readdirLazySync()
+    assert.equal(folded.isNamed(find(folded, 'file'), 'FILE'), true)
+    assert.equal(folded.isNamed(find(folded, 'file'), 'DIR'), false)
+    assert.equal(
+      folded.isNamed(find(folded, 'caf\u00e9'), 'CAFE\u0301'),
+      true,
+    )
+  })
+
+  test('path() makes the Path object one time', () => {
+    const pw = new PathScurry(testdir(files))
+    const entries = pw.cwd.readdirLazySync()
+    for (const name of names) {
+      const i = find(entries, name)
+      const before = [
+        entries.isUnknown(i),
+        entries.isDirectory(i),
+        entries.isSymbolicLink(i),
+        entries.canReaddir(i),
+        entries.isNamed(i, name),
+        entries.isNamed(i, 'other'),
+      ]
+      const p = entries.path(i)
+      assert.equal(p.name, name)
+      assert.equal(p.parent, pw.cwd)
+      assert.equal(entries.path(i), p)
+      assert.equal(entries.cached(i), p)
+      assert.equal(pw.cwd.resolve(name), p)
+      assert.deepEqual(
+        [
+          p.isUnknown(),
+          p.isDirectory(),
+          p.isSymbolicLink(),
+          p.canReaddir(),
+          p.isNamed(name),
+          p.isNamed('other'),
+        ],
+        before,
+        name,
+      )
+      // the answers now come from the Path object
+      assert.deepEqual(
+        [
+          entries.isUnknown(i),
+          entries.isDirectory(i),
+          entries.isSymbolicLink(i),
+          entries.canReaddir(i),
+          entries.isNamed(i, name),
+          entries.isNamed(i, 'other'),
+        ],
+        before,
+        name,
+      )
+    }
+    assert.equal(
+      entries.path(find(entries, 'dir')).readdirLazySync().name(0),
+      'x',
+    )
+  })
+
+  test('a lookup or a readdir makes all of the Path objects', () => {
+    for (const read of [
+      (p: PathBase) => p.readdirSync(),
+      (p: PathBase) => p.readdirCached(),
+      (p: PathBase) => p.children().slice(),
+      (p: PathBase) => (p.resolve('file'), p.readdirCached()),
+    ]) {
+      const pw = new PathScurry(testdir(files))
+      const entries = pw.cwd.readdirLazySync()
+      const first = entries.path(0)
+      const paths = read(pw.cwd)
+      assert.deepEqual(paths.map(p => p.name).sort(), names)
+      assert.equal(paths[0], first)
+      for (let i = 0; i < entries.length; i++) {
+        assert.equal(entries.cached(i), paths[i])
+      }
+      assert.equal(pw.cwd.resolve('file').isFile(), true)
+      assert.equal(pw.cwd.resolve('file').canReaddir(), false)
+      // another lazy read gives the same entries
+      const again = pw.cwd.readdirLazySync()
+      assert.deepEqual(namesOf(again), names)
+      assert.equal(again.cached(0), first)
+    }
+  })
+
+  test('a lazy read after a readdir has all of the Path objects', () => {
+    const pw = new PathScurry(testdir(files))
+    const paths = pw.cwd.readdirSync()
+    const entries = pw.cwd.readdirLazySync()
+    assert.equal(entries.length, paths.length)
+    for (let i = 0; i < entries.length; i++) {
+      assert.equal(entries.cached(i), paths[i])
+      assert.equal(entries.name(i), entries.path(i).name)
+    }
+  })
+
+  test('a lazy read of a directory with provisional children', () => {
+    const pw = new PathScurry(testdir(files))
+    const file = pw.cwd.resolve('file')
+    const missing = pw.cwd.resolve('missing')
+    const entries = pw.cwd.readdirLazySync()
+    assert.deepEqual(namesOf(entries), names)
+    assert.equal(entries.cached(find(entries, 'file')), file)
+    assert.equal(file.isFile(), true)
+    assert.equal(missing.isENOENT(), true)
+    for (let i = 0; i < entries.length; i++) {
+      assert.equal(entries.cached(i) instanceof Path, true)
+    }
+  })
+
+  test('a path that is not a directory, or does not exist', async () => {
+    const pw = new PathScurry(testdir(files))
+    const file = pw.cwd.resolve('file')
+    const missing = pw.cwd.resolve('missing')
+    // not known to be a file yet, so this reads it, and fails
+    assert.equal(file.readdirLazySync().length, 0)
+    assert.equal(missing.readdirLazySync().length, 0)
+    assert.equal(missing.isENOENT(), true)
+    pw.cwd.readdirLazySync()
+    // now it is known that they can not be read
+    assert.equal(file.canReaddir(), false)
+    assert.equal(file.readdirLazySync().length, 0)
+    assert.equal((await lazyCB(file)).length, 0)
+    assert.equal((await lazyCB(file, true)).length, 0)
+    assert.equal((await lazyCB(missing)).length, 0)
+    assert.equal((await lazyCB(pw.cwd.resolve('dir/nope'))).length, 0)
+  })
+
+  test('entries that become missing', () => {
+    const pw = new PathScurry(testdir(files))
+    const dir = pw.cwd.resolve('dir')
+    const entries = dir.readdirLazySync()
+    assert.equal(entries.length, 1)
+    rimrafSync(dir.fullpath())
+    // the lstat marks the directory and its entries as missing
+    assert.equal(dir.lstatSync(), undefined)
+    assert.equal(dir.readdirLazySync().length, 0)
+    assert.equal(entries.cached(0)?.isENOENT(), true)
+    assert.equal(entries.canReaddir(0), false)
+  })
+
+  test('readdirLazyCB', async () => {
+    const pw = new PathScurry(testdir(files))
+    let sync = true
+    const inFlight = [
+      lazyCB(pw.cwd, true).then(entries => {
+        assert.equal(sync, false)
+        return entries
+      }),
+      lazyCB(pw.cwd),
+      new Promise<PathBase[]>(res =>
+        pw.cwd.readdirCB((_, paths) => res(paths)),
+      ),
+    ] as const
+    sync = false
+    const [a, b, paths] = await Promise.all(inFlight)
+    assert.deepEqual(namesOf(a), names)
+    assert.deepEqual(namesOf(b), names)
+    assert.deepEqual(paths.map(p => p.name).sort(), names)
+    assert.equal(a.cached(0), paths[0])
+
+    // cached, so the callback can run before the method returns
+    let called = false
+    pw.cwd.readdirLazyCB(entries => {
+      called = true
+      assert.deepEqual(namesOf(entries), names)
+    }, true)
+    assert.equal(called, true)
+    called = false
+    const deferred = lazyCB(pw.cwd).then(() => (called = true))
+    assert.equal(called, false)
+    await deferred
+
+    // Path objects are only made on request
+    const other = new PathScurry(pw.cwd.fullpath())
+    const lazy = await lazyCB(other.cwd)
+    assert.deepEqual(namesOf(lazy), names)
+    assert.equal(lazy.cached(0), undefined)
+  })
+
+  test('a lazy read that finishes after another read', async () => {
+    const pw = new PathScurry(testdir(files))
+    const lazy = lazyCB(pw.cwd)
+    const paths = pw.cwd.readdirSync()
+    const entries = await lazy
+    assert.equal(entries.length, 4)
+    assert.deepEqual(pw.cwd.readdirCached(), paths)
+    for (let i = 0; i < 4; i++) assert.equal(entries.cached(i), paths[i])
+  })
+
+  test('readdir() while a lazy read is in flight', async () => {
+    const pw = new PathScurry(testdir(files))
+    const lazy = lazyCB(pw.cwd)
+    const paths = await pw.cwd.readdir()
+    const entries = await lazy
+    assert.deepEqual(paths.map(p => p.name).sort(), names)
+    assert.equal(entries.length, 4)
+    for (let i = 0; i < 4; i++) assert.equal(entries.cached(i), paths[i])
+  })
+
+  test('readdir errors, and entries of an unknown type', async () => {
+    const dirent = (name: string) =>
+      ({
+        name,
+        isFile: () => false,
+        isDirectory: () => false,
+        isSymbolicLink: () => false,
+        isCharacterDevice: () => false,
+        isBlockDevice: () => false,
+        isSocket: () => false,
+        isFIFO: () => false,
+      }) as fs.Dirent
+    const er = Object.assign(new Error('no'), { code: 'EACCES' })
+    const td = testdir(files)
+    const pw = new PathScurry(td, {
+      fs: {
+        readdirSync: (path: string) => {
+          if (basename(path) === 'bad') throw er
+          return [dirent('what')]
+        },
+        readdir: (
+          path: string,
+          _: unknown,
+          cb: (er: Error | null, entries?: fs.Dirent[]) => void,
+        ) => {
+          if (basename(path) === 'bad') cb(er)
+          else cb(null, [dirent('what')])
+        },
+      } as unknown as FSOption,
+    })
+    const entries = pw.cwd.readdirLazySync()
+    assert.equal(entries.length, 1)
+    assert.equal(entries.isUnknown(0), true)
+    assert.equal(entries.canReaddir(0), true)
+    assert.equal(entries.isDirectory(0), false)
+    assert.equal(entries.isSymbolicLink(0), false)
+    assert.equal(entries.path(0).isUnknown(), true)
+    assert.equal(entries.path(0).canReaddir(), true)
+    assert.equal(pw.cwd.resolve('bad').readdirLazySync().length, 0)
+    assert.equal((await lazyCB(pw.cwd.resolve('x/bad'))).length, 0)
+    assert.equal((await lazyCB(pw.cwd.resolve('what'))).length, 1)
   })
 })

@@ -703,6 +703,33 @@ and marks all children as provisional and non-existent.
 
 Synchronous `path.readdir()`
 
+#### `path.readdirLazySync()`
+
+Read the directory, and return a `DirEntries` object. It does not
+make a `Path` object for each entry, so it is faster when most of
+the entries only need a test of their name or type.
+
+```js
+const entries = pw.cwd.readdirLazySync()
+for (let i = 0; i < entries.length; i++) {
+  if (entries.name(i).endsWith('.js') && !entries.isDirectory(i)) {
+    // makes the Path object for this entry only
+    console.log(entries.path(i).fullpath())
+  }
+}
+```
+
+If path is not a directory, or if any error occurs, the object
+has no entries.
+
+#### `path.readdirLazyCB(cb, allowZalgo = false)`
+
+The same as `path.readdirLazySync()`, but asynchronous. The
+callback gets the `DirEntries` object as its only argument.
+
+If `allowZalgo` is true, and the entries are in the cache, then
+the callback runs before the method returns.
+
 #### `async path.readlink()`
 
 Return the `Path` object referenced by the `path` as a symbolic
@@ -735,3 +762,20 @@ corresponding to the result, or `undefined` if any error occurs.
 #### `path.realpathSync()`
 
 Synchornous `path.realpath()`
+
+### Class `DirEntries`
+
+The entries of a directory. An entry is a number `i`, from 0 up
+to, but not including, `entries.length`.
+
+- `entries.dir` The `Path` object of the directory.
+- `entries.length` The count of entries.
+- `entries.name(i)` The name of the entry.
+- `entries.path(i)` The `Path` object of the entry. The first
+  call makes the object.
+- `entries.cached(i)` The `Path` object of the entry, or
+  `undefined` if nothing made it yet.
+- `entries.isNamed(i, name)`, `entries.isUnknown(i)`,
+  `entries.isDirectory(i)`, `entries.isSymbolicLink(i)`,
+  `entries.canReaddir(i)` The same answer as the `Path` method of
+  that name, without the `Path` object.

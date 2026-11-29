@@ -1,5 +1,14 @@
 # churnge loog
 
+## 4.1
+
+- Add `path.readdirLazySync()` and `path.readdirLazyCB()`. They
+  return a `DirEntries` object, which has the name and type of
+  each entry, and makes a `Path` object for an entry only on
+  request.
+- Fix: two reads of one directory that overlap no longer add each
+  entry two times.
+
 ## 4.0
 
 - Remove `stream()` and `streamSync()`, and the `minipass`

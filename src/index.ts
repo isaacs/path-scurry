@@ -280,17 +280,30 @@ export class ChildrenCache {
  * entry. A directory with many entries also has an index of them by
  * normalized name, which is made on the first lookup of a child.
  *
+ * After {@link PathBase.readdirLazySync} or
+ * {@link PathBase.readdirLazyCB} reads the directory, `names` and
+ * `types` have the name and type of each entry, and an entry has no
+ * Path object until something asks for it. `holes` is the count of
+ * entries with no Path object. {@link PathBase.children} makes all of
+ * the Path objects before it returns the array.
+ *
  * @internal
  */
 export type Children = PathBase[] & {
   provisional: number
   index?: Map<string, PathBase>
+  names?: string[]
+  types?: number[]
+  holes?: number
 }
+
+const noChildren = (): Children => Object.assign([], { provisional: 0 })
 
 // count of child entries where a lookup by name uses the index
 const INDEX_MIN = 16
 
 const setAsCwd = Symbol('PathScurry setAsCwd')
+const makeEntry = Symbol('PathScurry makeEntry')
 
 /**
  * The number of entries that {@link PathScurryBase.iterate} holds before
@@ -568,6 +581,13 @@ export abstract class PathBase implements Dirent {
    * @internal
    */
   children(): Children {
+    const children = this.#children()
+    if (children.holes) this.#fill(children)
+    return children
+  }
+
+  // the children array, which can have entries with no Path object
+  #children(): Children {
     const cached = this.#kids
     if (cached) {
       if (this.#kidsGen !== this.#ctx.children.gen) this.#keepChildren()
@@ -863,8 +883,64 @@ export abstract class PathBase implements Dirent {
    * readdir() has been called recently enough to still be valid.
    */
   readdirCached(): PathBase[] {
-    const children = this.children()
-    return children.slice(0, children.provisional)
+    return this.#entries(this.children())
+  }
+
+  // the Path objects of the entries that a readdir gave
+  #entries(c: Children): PathBase[] {
+    if (c.holes) this.#fill(c)
+    return c.slice(0, c.provisional)
+  }
+
+  // make the Path object of each entry that does not have one
+  #fill(c: Children) {
+    const n = (c.names as string[]).length
+    for (let i = 0; i < n; i++) {
+      if (!c[i]) this[makeEntry](c, i)
+    }
+  }
+
+  /**
+   * Make the Path object for entry `i` of a children array that
+   * has no Path object for it.
+   *
+   * @internal
+   */
+  [makeEntry](c: Children, i: number): PathBase {
+    const child = this.#newEntry(
+      (c.names as string[])[i] as string,
+      (c.types as number[])[i] as number,
+    )
+    c[i] = child
+    ;(c.holes as number)--
+    return child
+  }
+
+  // a new child with the name and type that a readdir gave
+  #newEntry(name: string, type: number): PathBase {
+    const child = this.newChild(name, type)
+    if (type !== IFDIR && type !== IFLNK && type !== UNKNOWN) {
+      child.#type |= ENOTDIR
+    }
+    return child
+  }
+
+  // The object that gives the entries of a children array. If the
+  // array does not have the names of its entries, then it has a Path
+  // object for each of them, so get the names from those.
+  #dirEntries(c: Children): DirEntries {
+    const n = c.provisional
+    if (c.names?.length !== n) {
+      const names = (c.names = new Array<string>(n))
+      const types = (c.types = new Array<number>(n))
+      for (let i = 0; i < n; i++) {
+        const p = c[i] as PathBase
+        names[i] = p.name
+        types[i] = p.#type & IFMT
+      }
+      c.holes = 0
+    }
+    return new DirEntries(this, c, this.#ctx.nocase)
   }
 
   /**
@@ -1108,14 +1184,25 @@ export abstract class PathBase implements Dirent {
 
   // only called when the list has no provisional children
   #readdirAddNewChild(e: Dirent, c: Children) {
-    const type = entToType(e)
-    const child = this.newChild(e.name, type)
-    const ifmt = child.#type & IFMT
-    if (ifmt !== IFDIR && ifmt !== IFLNK && ifmt !== UNKNOWN) {
-      child.#type |= ENOTDIR
-    }
+    const child = this.#newEntry(e.name, entToType(e))
     c.provisional = c.push(child)
     c.index?.set(child.#matchName, child)
+  }
+
+  // Keep the names and types that a readdir gave, and make no Path
+  // objects. A list that has provisional children gets Path objects.
+  #readdirLazy(entries: Dirent[], c: Children) {
+    if (c.length) return this.#readdirEntries(entries, c)
+    const n = entries.length
+    const names = (c.names = new Array<string>(n))
+    const types = (c.types = new Array<number>(n))
+    for (let i = 0; i < n; i++) {
+      const e = entries[i] as Dirent
+      names[i] = e.name
+      types[i] = entToType(e)
+    }
+    c.length = c.provisional = c.holes = n
+    this.#readdirSuccess(c)
   }
 
   /**
@@ -1168,16 +1255,14 @@ export abstract class PathBase implements Dirent {
     }
   }
 
-  // callbacks for the readdirCB() call in flight, if there is one
-  #onReaddirCB?: ((
-    er: NodeJS.ErrnoException | null,
-    entries: Path[],
-  ) => unknown)[]
-  #callOnReaddirCB(children: Path[]) {
+  // Callbacks for the readdirCB() or readdirLazyCB() call in flight,
+  // if there is one. Each gets the children array.
+  #onReaddirCB?: ((children: Children) => unknown)[]
+  #callOnReaddirCB(children: Children) {
     const cbs = this.#onReaddirCB
     this.#onReaddirCB = undefined
     // @ts-expect-error: always set while a readdirCB() is in flight
-    for (const cb of cbs) cb(null, children)
+    for (const cb of cbs) cb(children)
   }
 
   /**
@@ -1200,17 +1285,33 @@ export abstract class PathBase implements Dirent {
     cb: (er: NodeJS.ErrnoException | null, entries: PathBase[]) => unknown,
     allowZalgo: boolean = false,
   ): void {
-    if (!this.canReaddir()) {
-      if (allowZalgo) cb(null, [])
-      else queueMicrotask(() => cb(null, []))
-      return
-    }
+    this.#readdirCB(c => cb(null, this.#entries(c)), allowZalgo, false)
+  }
 
-    const children = this.children()
-    if (this.calledReaddir()) {
-      const c = children.slice(0, children.provisional)
-      if (allowZalgo) cb(null, c)
-      else queueMicrotask(() => cb(null, c))
+  /**
+   * The same as {@link PathBase.readdirCB}, but the callback gets a
+   * {@link DirEntries} object, and no error argument.
+   *
+   * It does not make a Path object for each entry, so it is faster
+   * when most of the entries only need a test of their name or type.
+   */
+  readdirLazyCB(
+    cb: (entries: DirEntries) => unknown,
+    allowZalgo: boolean = false,
+  ): void {
+    this.#readdirCB(c => cb(this.#dirEntries(c)), allowZalgo, true)
+  }
+
+  #readdirCB(
+    cb: (children: Children) => unknown,
+    allowZalgo: boolean,
+    lazy: boolean,
+  ): void {
+    const readable = this.canReaddir()
+    const children = readable ? this.#children() : noChildren()
+    if (!readable || this.calledReaddir()) {
+      if (allowZalgo) cb(children)
+      else queueMicrotask(() => cb(children))
       return
     }
 
@@ -1231,10 +1332,12 @@ export abstract class PathBase implements Dirent {
         if (er) {
           this.#readdirFail(er.code)
           children.provisional = 0
+        } else if (lazy) {
+          this.#readdirLazy(entries as Dirent[], children)
         } else {
           this.#readdirEntries(entries as Dirent[], children)
         }
-        this.#callOnReaddirCB(children.slice(0, children.provisional))
+        this.#callOnReaddirCB(children)
         return
       },
     )
@@ -1258,7 +1361,7 @@ export abstract class PathBase implements Dirent {
 
     const children = this.children()
     if (this.calledReaddir()) {
-      return children.slice(0, children.provisional)
+      return this.#entries(children)
     }
 
     // else read the directory, fill up children
@@ -1286,7 +1389,7 @@ export abstract class PathBase implements Dirent {
       this.#asyncReaddirInFlight = undefined
       resolve()
     }
-    return children.slice(0, children.provisional)
+    return this.#entries(children)
   }
 
   /**
@@ -1299,7 +1402,7 @@ export abstract class PathBase implements Dirent {
 
     const children = this.children()
     if (this.calledReaddir()) {
-      return children.slice(0, children.provisional)
+      return this.#entries(children)
     }
 
     // else read the directory, fill up children
@@ -1314,7 +1417,33 @@ export abstract class PathBase implements Dirent {
       this.#readdirFail((er as NodeJS.ErrnoException).code)
       children.provisional = 0
     }
-    return children.slice(0, children.provisional)
+    return this.#entries(children)
+  }
+
+  /**
+   * The same as {@link PathBase.readdirSync}, but returns a
+   * {@link DirEntries} object.
+   *
+   * It does not make a Path object for each entry, so it is faster
+   * when most of the entries only need a test of their name or type.
+   */
+  readdirLazySync(): DirEntries {
+    const readable = this.canReaddir()
+    const children = readable ? this.#children() : noChildren()
+    if (readable && !this.calledReaddir()) {
+      try {
+        this.#readdirLazy(
+          this.#ctx.fs.readdirSync(this.fullpath(), {
+            withFileTypes: true,
+          }),
+          children,
+        )
+      } catch (er) {
+        this.#readdirFail((er as NodeJS.ErrnoException).code)
+        children.provisional = 0
+      }
+    }
+    return this.#dirEntries(children)
   }
 
   canReaddir() {
@@ -1403,6 +1532,125 @@ export abstract class PathBase implements Dirent {
       p.#relativePosix = undefined
       p = p.parent
     }
+  }
+}
+
+/**
+ * The entries of a directory, from {@link PathBase.readdirLazySync} or
+ * {@link PathBase.readdirLazyCB}.
+ *
+ * Entry `i` is any integer from 0 up to, but not including, `length`.
+ * The object makes the Path object of an entry on the first call to
+ * {@link DirEntries.path} for it. The other methods give the same
+ * answer as the method of that name on the Path object, and do not
+ * make it.
+ */
+export class DirEntries {
+  /**
+   * The directory that has the entries.
+   */
+  readonly dir: PathBase
+  #children: Children
+  #names: string[]
+  #types: number[]
+  #nocase: boolean
+  // the last name that isNamed() got, and its normalized form
+  #named?: string
+  #matchNamed?: string
+
+  /**
+   * The count of entries in the directory.
+   */
+  readonly length: number
+
+  /**
+   * Do not create new DirEntries objects directly.
+   *
+   * @internal
+   */
+  constructor(dir: PathBase, children: Children, nocase: boolean) {
+    this.dir = dir
+    this.#children = children
+    this.#names = children.names as string[]
+    this.#types = children.types as number[]
+    this.#nocase = nocase
+    this.length = children.provisional
+  }
+
+  /**
+   * The name of entry `i`.
+   *
+   * To test if the entry has a given name, use
+   * {@link DirEntries.isNamed}.
+   */
+  name(i: number): string {
+    return this.#names[i] as string
+  }
+
+  /**
+   * The Path object of entry `i`.
+   */
+  path(i: number): PathBase {
+    return this.#children[i] ?? this.dir[makeEntry](this.#children, i)
+  }
+
+  /**
+   * The Path object of entry `i`, if it has one.
+   */
+  cached(i: number): PathBase | undefined {
+    return this.#children[i]
+  }
+
+  /**
+   * See {@link PathBase.isNamed}
+   */
+  isNamed(i: number, n: string): boolean {
+    const p = this.#children[i]
+    if (p) return p.isNamed(n)
+    const name = this.#names[i] as string
+    if (name === n) return true
+    if (n !== this.#named) {
+      this.#named = n
+      this.#matchNamed = this.#nocase ? normalizeNocase(n) : normalize(n)
+    }
+    return (
+      (this.#nocase ? normalizeNocase(name) : normalize(name)) ===
+      this.#matchNamed
+    )
+  }
+
+  /**
+   * See {@link PathBase.isUnknown}
+   */
+  isUnknown(i: number): boolean {
+    const p = this.#children[i]
+    return p ? p.isUnknown() : this.#types[i] === UNKNOWN
+  }
+
+  /**
+   * See {@link PathBase.isDirectory}
+   */
+  isDirectory(i: number): boolean {
+    const p = this.#children[i]
+    return p ? p.isDirectory() : this.#types[i] === IFDIR
+  }
+
+  /**
+   * See {@link PathBase.isSymbolicLink}
+   */
+  isSymbolicLink(i: number): boolean {
+    const p = this.#children[i]
+    return p ? p.isSymbolicLink() : this.#types[i] === IFLNK
+  }
+
+  /**
+   * See {@link PathBase.canReaddir}
+   */
+  canReaddir(i: number): boolean {
+    const p = this.#children[i]
+    if (p) return p.canReaddir()
+    const t = this.#types[i]
+    return t === IFDIR || t === IFLNK || t === UNKNOWN
   }
 }
 
