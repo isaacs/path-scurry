@@ -709,7 +709,7 @@ describe('readdir with provisionals', () => {
     assert.equal(pw2.resolve('b'), resolve(td, 'b'))
     assert.equal(pw2.cwd.resolve('b').isUnknown(), true)
     assert.equal(pw2.cwd.resolve('b').isFile(), false)
-    assert.match<unknown>(pw2.cwd.childrenCache().get(pw2.cwd), {
+    assert.match<unknown>(pw2.cwd.children(), {
       length: 2,
       provisional: 0,
     })
@@ -719,7 +719,7 @@ describe('readdir with provisionals', () => {
     )
     assert.equal(pw2.cwd.resolve('b').isUnknown(), false)
     assert.equal(pw2.cwd.resolve('b').isFile(), true)
-    assert.match<unknown>(pw2.cwd.childrenCache().get(pw2.cwd), {
+    assert.match<unknown>(pw2.cwd.children(), {
       length: 4,
       provisional: 4,
     })
@@ -741,7 +741,7 @@ describe('readdir with provisionals', () => {
     assert.equal(pw.resolve('b'), resolve(td, 'b'))
     assert.equal(pw.cwd.resolve('b').isUnknown(), true)
     assert.equal(pw.cwd.resolve('b').isFile(), false)
-    assert.match<unknown>(pw.cwd.childrenCache().get(pw.cwd), {
+    assert.match<unknown>(pw.cwd.children(), {
       length: 4,
       provisional: 0,
     })
@@ -749,7 +749,7 @@ describe('readdir with provisionals', () => {
       new Set(pw.readdirSync('', { withFileTypes: false })),
       new Set(['a', 'b', 'c', 'd']),
     )
-    assert.match<unknown>(pw.cwd.childrenCache().get(pw.cwd), {
+    assert.match<unknown>(pw.cwd.children(), {
       length: 4,
       provisional: 4,
     })
@@ -767,7 +767,7 @@ describe('readdir with provisionals', () => {
     assert.equal(pw2.resolve('b'), resolve(td, 'b'))
     assert.equal(pw2.cwd.resolve('b').isUnknown(), true)
     assert.equal(pw2.cwd.resolve('b').isFile(), false)
-    assert.match<unknown>(pw2.cwd.childrenCache().get(pw2.cwd), {
+    assert.match<unknown>(pw2.cwd.children(), {
       length: 4,
       provisional: 0,
     })
@@ -777,7 +777,7 @@ describe('readdir with provisionals', () => {
     )
     assert.equal(pw2.cwd.resolve('b').isUnknown(), false)
     assert.equal(pw2.cwd.resolve('b').isFile(), true)
-    assert.match<unknown>(pw2.cwd.childrenCache().get(pw2.cwd), {
+    assert.match<unknown>(pw2.cwd.children(), {
       length: 4,
       provisional: 4,
     })
@@ -791,7 +791,7 @@ describe('readdir with provisionals', () => {
       })
       pw.resolve('dir', 'a/b')
       pw.resolve('dir', 'a/c')
-      const children = pw.cwd.childrenCache().get(pw.cwd.resolve('dir/a'))
+      const children = pw.cwd.resolve('dir/a').children()
       if (!children) throw new Error('no children')
       assert.match<unknown>(children, { length: 2, provisional: 0 })
       // just pretend we learned one was real
@@ -809,7 +809,7 @@ describe('readdir with provisionals', () => {
       })
       pw.resolve('dir', 'a/B')
       pw.resolve('dir', 'a/C')
-      const children = pw.cwd.childrenCache().get(pw.cwd.resolve('dir/a'))
+      const children = pw.cwd.resolve('dir/a').children()
       if (!children) throw new Error('no children')
       assert.match<unknown>(children, { length: 2, provisional: 0 })
       // just pretend we learned one was real
@@ -835,7 +835,7 @@ describe('readdir with provisionals', () => {
       new Set(pw.readdirSync('', { withFileTypes: false })),
       new Set(['a', 'd']),
     )
-    assert.match<unknown>(pw.cwd.childrenCache().get(pw.cwd), {
+    assert.match<unknown>(pw.cwd.children(), {
       length: 3,
       provisional: 2,
     })
@@ -1373,71 +1373,37 @@ describe('walking', () => {
                 assert.deepEqual(found, paths)
               })
 
-              test('stream', async () => {
+              test('async iterate batches', async () => {
                 if (!reuse) pw = new PathScurry(td)
-                const found = new Set<Path>()
-                const stream = opts
+                const f = opts
                   ? optFirst
-                    ? pw.stream({ ...opts, withFileTypes: true })
-                    : pw.stream('', { ...opts, withFileTypes: true })
-                  : pw.stream()
-                stream.on('data', path => {
-                  found.add(path)
-                  if (reuse && !entries.has(path)) {
-                    assert.fail('not foundin set: ' + path.fullpath())
+                    ? pw.iterateBatches({ ...opts, withFileTypes: true })
+                    : pw.iterateBatches('', {
+                        ...opts,
+                        withFileTypes: true,
+                      })
+                  : pw.iterateBatches()
+                let found = new Set<Path>()
+                for await (const batch of f) {
+                  assert.notEqual(batch.length, 0)
+                  for (const path of batch) {
+                    assert.equal(found.has(path), false)
+                    found.add(path)
                   }
-                })
-                await stream.promise()
+                }
                 assert.deepEqual(found, entries)
               })
 
-              test('stream, strings', async () => {
+              test('async iterate batches strings', async () => {
                 if (!reuse) pw = new PathScurry(td)
                 const found = new Set<string>()
-                const stream = pw.stream('', {
+                for await (const batch of pw.iterateBatches('', {
                   ...opts,
                   withFileTypes,
-                })
-                stream.on('data', path => {
-                  found.add(path)
-                  if (reuse && !paths.has(path)) {
-                    assert.fail('not foundin set: ' + path)
-                  }
-                })
-                await stream.promise()
-                assert.deepEqual(found, paths)
-              })
-
-              test('streamSync', async () => {
-                if (!reuse) pw = new PathScurry(td)
-                const found = new Set<Path>()
-                const stream = opts
-                  ? optFirst
-                    ? pw.streamSync({ ...opts, withFileTypes: true })
-                    : pw.streamSync('', { ...opts, withFileTypes: true })
-                  : pw.streamSync()
-                stream.on('data', path => {
-                  found.add(path)
-                  if (reuse && !entries.has(path)) {
-                    assert.fail('not foundin set: ' + path.fullpath())
-                  }
-                })
-                assert.deepEqual(found, entries)
-              })
-
-              test('streamSync, strings', async () => {
-                if (!reuse) pw = new PathScurry(td)
-                const found = new Set<string>()
-                const stream = pw.streamSync('', {
-                  ...opts,
-                  withFileTypes,
-                })
-                stream.on('data', path => {
-                  found.add(path)
-                  if (reuse && !paths.has(path)) {
-                    assert.fail('not foundin set: ' + path)
-                  }
-                })
+                })) {
+                  assert.notEqual(batch.length, 0)
+                  for (const path of batch) found.add(path)
+                }
                 assert.deepEqual(found, paths)
               })
             })
@@ -1901,7 +1867,7 @@ test('walk rejects predicate errors', async () => {
   )
 })
 
-test('stream and iterate do not follow cached symlinks without follow:true', async () => {
+test('iterate does not follow cached symlinks without follow:true', async () => {
   const td = testdir({
     root: {
       real: { f: '' },
@@ -1923,20 +1889,159 @@ test('stream and iterate do not follow cached symlinks without follow:true', asy
 
   // warm the cache with a follow:true walk
   const p = new PathScurry(root)
-  assert.deepEqual(await collect(p.stream({ follow: false })), expect)
-  await collect(p.stream({ follow: true }))
-  assert.deepEqual(await collect(p.stream({ follow: false })), expect)
   assert.deepEqual(await collect(p.iterate({ follow: false })), expect)
-  assert.deepEqual(await collect(p.stream()), expect)
-  assert.deepEqual(await collect(p.streamSync({ follow: false })), expect)
+  await collect(p.iterate({ follow: true }))
+  assert.deepEqual(await collect(p.iterate({ follow: false })), expect)
+  assert.deepEqual(await collect(p.iterate()), expect)
   assert.deepEqual(await collect(p.iterateSync({ follow: false })), expect)
-  assert.deepEqual((await p.walk({ follow: false })).map(rel).sort(), expect)
+  assert.deepEqual(
+    (await p.walk({ follow: false })).map(rel).sort(),
+    expect,
+  )
 
   // warm the cache with realpath() + lstat() of a link target
   const q = new PathScurry(root)
   const target = await q.realpath(q.cwd.resolve('escape'))
   assert(target)
   await q.lstat(target)
-  assert.deepEqual(await collect(q.stream({ follow: false })), expect)
   assert.deepEqual(await collect(q.iterate({ follow: false })), expect)
+})
+
+test('resolve cache drops its entries when it is full', () => {
+  const pw = new PathScurry(testdir())
+  for (let run = 0; run < 2; run++) {
+    for (let i = 0; i < 300; i++) {
+      assert.equal(
+        pw.resolve(`x${i}`),
+        resolve(pw.cwd.fullpath(), `x${i}`),
+      )
+      assert.equal(
+        pw.resolvePosix(`x${i}`),
+        pw.cwd.resolve(`x${i}`).fullpathPosix(),
+      )
+    }
+  }
+})
+
+describe('iterate', () => {
+  test('consumer slower than the walk', async () => {
+    const files: { [name: string]: string } = {}
+    for (let i = 0; i < 100; i++) files[`f${i}`] = ''
+    const dirs: { [name: string]: typeof files } = {}
+    for (let i = 0; i < 40; i++) dirs[`d${i}`] = files
+    const pw = new PathScurry(testdir(dirs))
+    // the walk finds entries only as fast as a directory read
+    const fresh = new Set<Path>()
+    for await (const p of pw.iterate()) fresh.add(p)
+    assert.equal(fresh.size, 1 + 40 + 40 * 100)
+    // all entries are cached now, so the walk fills the buffer in full
+    // each time that the consumer takes an entry
+    const cached = new Set<Path>()
+    for await (const p of pw) cached.add(p)
+    assert.deepEqual(cached, fresh)
+  })
+
+  test('batches of a cached tree hold many directories', async () => {
+    const files: { [name: string]: string } = {}
+    for (let i = 0; i < 10; i++) files[`f${i}`] = ''
+    const dirs: { [name: string]: typeof files } = {}
+    for (let i = 0; i < 10; i++) dirs[`d${i}`] = files
+    const pw = new PathScurry(testdir(dirs))
+    const all = new Set(pw.walkSync())
+    const batches: Path[][] = []
+    for await (const batch of pw.iterateBatches()) batches.push(batch)
+    // the start entry, and then all the rest, because the walk reads
+    // cached directories until the buffer is full
+    assert.deepEqual(
+      batches.map(b => b.length),
+      [1, 110],
+    )
+    assert.deepEqual(new Set(batches.flat()), all)
+  })
+
+  test('filter throws while next() waits', async () => {
+    const pw = new PathScurry(testdir({ a: '' }))
+    const er = new Error('filter failed')
+    const it = pw.iterate({
+      filter: e => {
+        if (e.name === 'a') throw er
+        return true
+      },
+    })
+    assert.equal((await it.next()).value, pw.cwd)
+    const second = it.next()
+    const third = it.next()
+    await assert.rejects(second, { message: er.message })
+    assert.deepEqual(await third, { value: undefined, done: true })
+    assert.deepEqual(await it.next(), { value: undefined, done: true })
+  })
+
+  test('filter throws when no next() waits', async () => {
+    const pw = new PathScurry(testdir({ a: '' }))
+    pw.readdirSync()
+    const er = new Error('filter failed')
+    const it = pw.iterate({
+      filter: e => {
+        if (e.name === 'a') throw er
+        return true
+      },
+    })
+    // the cached readdir runs the filter before this next() returns
+    assert.equal((await it.next()).value, pw.cwd)
+    await assert.rejects(it.next(), { message: er.message })
+    assert.deepEqual(await it.next(), { value: undefined, done: true })
+  })
+
+  test('return() while a readdir is in flight', async () => {
+    const pw = new PathScurry(testdir({ a: '' }))
+    const it = pw.iterate()
+    const first = it.next()
+    const second = it.next()
+    assert.equal((await first).value, pw.cwd)
+    assert.deepEqual(await it.return?.(), { value: undefined, done: true })
+    assert.deepEqual(await second, { value: undefined, done: true })
+    // this callback runs after the one that the walk added
+    await new Promise<void>(res => pw.cwd.readdirCB(() => res()))
+    assert.deepEqual(await it.next(), { value: undefined, done: true })
+  })
+})
+
+describe('directory with enough entries for a name index', () => {
+  const files: { [name: string]: string } = {}
+  for (let i = 0; i < 40; i++) files[`f${i}`] = ''
+  const names = Object.keys(files)
+
+  test('resolve, then readdir', () => {
+    const pw = new PathScurry(testdir(files), { nocase: true })
+    // some of these exist, some do not, and case does not matter
+    const real = names
+      .slice(0, 20)
+      .map(n => pw.cwd.resolve(n.toUpperCase()))
+    const missing = names.map(n => pw.cwd.resolve(`no-${n}`))
+    const entries = pw.readdirSync()
+    assert.deepEqual(new Set(entries.map(e => e.name)), new Set(names))
+    for (const p of real) {
+      assert.equal(entries.includes(p), true, p.name)
+      assert.equal(p.isFile(), true)
+      assert.equal(pw.cwd.resolve(p.name), p)
+    }
+    for (const p of missing) {
+      assert.equal(entries.includes(p), false, p.name)
+      assert.equal(p.isENOENT(), true)
+      assert.equal(pw.cwd.resolve(p.name), p)
+    }
+    const children = pw.cwd.children()
+    assert.equal(children.length, 80)
+    assert.equal(children.provisional, 40)
+  })
+
+  test('readdir, then resolve', async () => {
+    const pw = new PathScurry(testdir(files))
+    const entries = await pw.readdir()
+    for (const e of entries) assert.equal(pw.cwd.resolve(e.name), e)
+    const missing = pw.cwd.resolve('missing')
+    assert.equal(missing.isUnknown(), true)
+    assert.equal(pw.cwd.resolve('missing'), missing)
+    assert.deepEqual(await pw.readdir(), entries)
+  })
 })

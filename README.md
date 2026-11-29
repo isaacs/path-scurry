@@ -53,10 +53,9 @@ As is always the case, doing more means going slower, doing less
 means going faster, and there are trade offs between speed and
 memory usage.
 
-PathScurry makes heavy use of [LRUCache](http://npm.im/lru-cache)
-to efficiently cache whatever it can, and `Path` objects remain
-in the graph for the lifetime of the walker, so repeated calls
-with a single PathScurry object will be extremely fast. However,
+PathScurry caches whatever it can, and `Path` objects remain in
+the graph for the lifetime of the walker, so repeated calls with
+a single PathScurry object will be extremely fast. However,
 adding items to a cold cache means "doing more", so in those
 cases, we pay a price. Nothing is free, but every effort has been
 made to reduce costs wherever possible.
@@ -65,14 +64,22 @@ Also, note that a "cache as long as possible" approach means that
 changes to the filesystem may not be reflected in the results of
 repeated PathScurry operations.
 
-For resolving string paths, `PathScurry` ranges from 5-50 times
-faster than `path.resolve` on repeated resolutions, but around
-100 to 1000 times _slower_ on the first resolution. If your
-program is spending a lot of time resolving the _same_ paths
-repeatedly (like, thousands or millions of times), then this can
-be beneficial. But both implementations are pretty fast, and
-speeding up an infrequent operation from 4µs to 400ns is not
+### Resolving paths
+
+For resolving string paths, `PathScurry` ranges from 2-25 times
+faster than `path.resolve` on repeated resolutions, but around 2
+to 5 times _slower_ on the first resolution. If your program is
+spending a lot of time resolving the _same_ paths repeatedly
+(like, thousands or millions of times), then this can be
+beneficial. But both implementations are pretty fast, and
+speeding up an infrequent operation from 1µs to 100ns is not
 going to move the needle on your app's performance.
+
+A directory with 16 or more known entries finds a child by name
+in an index, so resolving many paths in one large directory takes
+linear time.
+
+### Walking directory trees
 
 For walking file system directory trees, a lot depends on how
 often a given PathScurry object will be used, and also on the
@@ -87,31 +94,29 @@ as I can tell, it's almost impossible to go much faster in a
 Node.js program, just based on how fast you can push syscalls out
 to the fs thread pool.
 
-On my machine, that is about 1000-1200 completed walks per second
-for async or stream walks, and around 500-600 walks per second
-synchronously.
-
-In the warm cache state, PathScurry's performance increases
-around 4x for async `for await` iteration, 10-15x faster for
-streams and synchronous `for of` iteration, and anywhere from 30x
-to 80x faster for the rest.
-
 ```
 # walk 100,000 fs entries, 10/1 file/dir ratio
-# operations / ms
- New PathScurry object  |  Reuse PathScurry object
-     stream:  1112.589  |  13974.917
-sync stream:   492.718  |  15028.343
- async walk:  1095.648  |  32706.395
-  sync walk:   527.632  |  46129.772
- async iter:  1288.821  |   5045.510
-  sync iter:   498.496  |  17920.746
+# entries / ms
+    New PathScurry object  |  Reuse PathScurry object
+    async walk:  1004.604  |  87623.383
+     sync walk:   414.778  | 179747.926
+    async iter:  1232.055  |  16672.783
+ async batches:  1011.069  |  69277.746
+     sync iter:   421.646  | 108868.573
 ```
+
+On my machine, a cold walk of that tree takes about 80 to 100ms
+with the async methods, and about 240ms with the sync methods.
+
+In the warm cache state, PathScurry's performance increases
+around 13x for async `for await` iteration by entry, 70x for
+async iteration by batch, 250x for synchronous `for of`
+iteration, 85x for an async walk, and 400x for a synchronous
+walk.
 
 A hand-rolled walk calling `entry.readdir()` and recursing
 through the entries can benefit even more from caching, with
-greater flexibility and without the overhead of streams or
-generators.
+greater flexibility and without the overhead of iterators.
 
 The cold cache state is still limited by the costs of file system
 operations, but with a warm cache, the only bottleneck is CPU
@@ -122,18 +127,96 @@ that you know are not directories.
 
 ```
 # manual recursive iteration functions
+# entries / ms
       cold cache  |  warm cache
-async:  1164.901  |  17923.320
-   cb:  1101.127  |  40999.344
-zalgo:  1082.240  |  66689.936
- sync:   526.935  |  87097.591
+async:  1206.922  |  36696.197
+   cb:  1165.698  |  95744.807
+zalgo:  1162.885  | 150296.819
+ sync:   428.603  | 239206.317
 ```
 
-In this case, the speed improves by around 10-20x in the async
-case, 40x in the case of using `entry.readdirCB` with protections
-against synchronous callbacks, and 50-100x with callback
-deferrals disabled, and _several hundred times faster_ for
-synchronous iteration.
+In this case, the speed improves by around 30x in the async case,
+80x in the case of using `entry.readdirCB` with protections
+against synchronous callbacks, 130x with callback deferrals
+disabled, and _several hundred times faster_ for synchronous
+iteration.
+
+### Which walk is the fastest?
+
+It depends on whether the cache is cold or warm.
+
+**Cold cache** (a new `PathScurry`, or a part of the tree that it
+has not read yet): use an async method. `pw.walk()`,
+`pw.iterate()`, `pw.iterateBatches()`, and a manual async walk
+all run at about the same speed, which is 2.5 to 3 times the
+speed of the sync methods.
+They read many directories at the same time on the fs thread
+pool, and the sync methods read one directory at a time. Almost
+all of the time goes to the file system, so the method that you
+use to get the results makes very little difference.
+
+- `pw.iterate()` is as fast as `pw.walk()`, and holds far fewer
+  results in memory. It is the best default for a large tree.
+- A larger `UV_THREADPOOL_SIZE` does not help. On my machine
+  (macOS, APFS), the default of 4 threads was the fastest. With 8
+  threads, a cold walk took 25% longer, and with 16 threads, it
+  took twice as long.
+
+**Warm cache** (a `PathScurry` that has read the tree already):
+use a sync method. No file system calls occur, so the cost of
+promises, callbacks, and iterators is all that remains. From
+fastest to slowest:
+
+1. A manual recursive walk with `entry.readdirSync()`.
+2. `pw.walkSync()`.
+3. A manual walk with `entry.readdirCB(cb, true)`.
+4. `pw.iterateSync()`.
+5. A manual walk with `entry.readdirCB(cb)`.
+6. `pw.walk()`.
+7. `pw.iterateBatches()`.
+8. A manual walk with `await entry.readdir()`.
+9. `pw.iterate()`.
+
+If the full result is too large to hold in an array, use
+`pw.iterateSync()`, or `pw.iterateBatches()` if the walk must be
+async.
+
+`pw.iterate()` comes last, because `for await` takes one promise
+for each entry. `pw.iterateBatches()` gives an array of all the
+entries that are ready at each step, so it takes far fewer
+promises, and is about 4 times as fast on a warm cache.
+
+In both states:
+
+- The default `follow: false` is faster. With `follow: true`, the
+  walk calls `realpath` on each symbolic link, and keeps a `Set`
+  of all the directories that it found.
+- `withFileTypes: false` is slightly slower, because the walk
+  makes the full path string for each entry.
+- `filter` and `walkFilter` functions are called one time for
+  each entry, so keep them cheap.
+
+### How it goes fast
+
+- It has no dependencies.
+- Each directory holds an array of its child entries. A
+  two-generation cache limits how many directories keep that
+  array, so a lookup is a field read, and old directories drop
+  their children when the cache turns over. See
+  `childrenCacheSize` below.
+- The entries of a directory are added in linear time, so a
+  directory with a huge number of entries costs the same per
+  entry as a small one.
+- File names that are all ASCII skip unicode normalization.
+- All `Path` objects under the same root share one object for the
+  settings that they have in common, which keeps each `Path`
+  small.
+- `pw.iterate()` and `pw.iterateBatches()` read directories ahead
+  of the consumer, and wait when they hold 1024 entries that the
+  consumer has not taken yet. Thus, a slow consumer limits memory
+  use, and a fast one does not wait for each directory.
+- The iterators are plain objects with a `next()` method, not
+  generator functions.
 
 If you can think of a case that is not covered in these
 benchmarks, or an implementation that performs significantly
@@ -219,19 +302,19 @@ constructor.
   bizarre behavior. Performing case-sensitive matching on a
   case-insensitive filesystem may negatively impact performance.
 
-- `childrenCacheSize`: Number of child entries to cache, in order
-  to speed up `resolve()` and `readdir()` calls. Defaults to
-  `16 * 1024` (ie, `16384`).
+- `childrenCacheSize`: Number of directories that always keep
+  their list of child entries, in order to speed up `resolve()`
+  and `readdir()` calls. Up to twice this number can keep them.
+  Defaults to `16 * 1024` (ie, `16384`).
 
   Setting it to a higher value will run the risk of JS heap
   allocation errors on large directory trees. Setting it to `256`
-  or smaller will significantly reduce the construction time and
-  data consumption overhead, but with the downside of operations
-  being slower on large directory trees. Setting it to `0` will
-  mean that effectively no operations are cached, and this module
-  will be roughly the same speed as `fs` for file system
-  operations, and _much_ slower than `path.resolve()` for
-  repeated path resolution.
+  or smaller will reduce the data consumption overhead, but with
+  the downside of operations being slower on large directory
+  trees. Setting it to `0` will mean that effectively no
+  operations are cached, and this module will be roughly the same
+  speed as `fs` for file system operations, and slower than
+  `path.resolve()` for repeated path resolution.
 
 - `fs` An object that will be used to override the default `fs`
   methods. Any methods that are not overridden will use Node's
@@ -305,28 +388,47 @@ resolving to an array of all entries found.
 Walk the directory tree according to the options provided,
 returning an array of all entries found.
 
+This is the fastest walk method when the cache is warm.
+
 #### `pw.iterate(entry?: string | Path | WalkOptions, opts?: WalkOptions)`
 
 Iterate over the directory asynchronously, for use with `for
 await of`. This is also the default async iterator method.
 
+The walk starts on the first call to `next()`. It reads
+directories ahead of the consumer, and waits when it holds 1024
+entries that the consumer has not taken yet.
+
+On a cold cache, this is as fast as `pw.walk()`, and uses less
+memory.
+
+To get a stream, use `Readable.from(pw.iterate())`.
+
+#### `pw.iterateBatches(entry?: string | Path | WalkOptions, opts?: WalkOptions)`
+
+The same walk as `pw.iterate()`, but each step gives an array of
+all the entries that are ready, instead of one entry.
+
+```ts
+for await (const batch of pw.iterateBatches()) {
+  for (const entry of batch) {
+    // ...
+  }
+}
+```
+
+The arrays are never empty. An array can hold the entries of more
+than one directory, and a large directory can add more than 1024
+entries to one array.
+
+On a warm cache, this is about 4 times as fast as `pw.iterate()`,
+because it makes one promise for each array instead of one for
+each entry. On a cold cache, the two are the same speed.
+
 #### `pw.iterateSync(entry?: string | Path | WalkOptions, opts?: WalkOptions)`
 
 Iterate over the directory synchronously, for use with `for of`.
 This is also the default sync iterator method.
-
-#### `pw.stream(entry?: string | Path | WalkOptions, opts?: WalkOptions)`
-
-Return a [Minipass](http://npm.im/minipass) stream that emits
-each entry or path string in the walk. Results are made available
-asynchronously.
-
-#### `pw.streamSync(entry?: string | Path | WalkOptions, opts?: WalkOptions)`
-
-Return a [Minipass](http://npm.im/minipass) stream that emits
-each entry or path string in the walk. Results are made available
-synchronously, meaning that the walk will complete in a single
-tick if the stream is fully consumed.
 
 #### `pw.cwd`
 

@@ -1,5 +1,38 @@
 # churnge loog
 
+## 4.0
+
+- Remove `stream()` and `streamSync()`, and the `minipass`
+  dependency. Use `iterate()` and `iterateSync()` instead, or
+  `Readable.from(pw.iterate())` to get a stream.
+- `iterate()` returns an `AsyncIterableIterator` instead of an
+  `AsyncGenerator`. The walk starts on the first call to `next()`.
+- Add `iterateBatches()`, an async iterator that gives an array
+  of all the entries that are ready at each step.
+- `iterateSync()` returns an `IterableIterator` instead of a
+  `Generator`, and is about 3 times as fast on a warm cache.
+- Remove the `lru-cache` dependency. `ChildrenCache` is no longer
+  an `LRUCache`, and `ResolveCache` is removed.
+- `childrenCacheSize` is the number of directories that always
+  keep their child entries. Up to twice this number can keep them.
+- `readdir()` and the walk methods return entries in the order
+  that the file system gives them, instead of the reverse order.
+- Reading a directory of `n` entries takes `O(n)` time instead of
+  `O(n^2)`.
+- A directory with 16 or more entries finds a child by name with
+  an index, so `resolve()` of many paths in one large directory
+  takes linear time.
+- `Path` objects are smaller. `path.root`, `path.roots`,
+  `path.nocase`, `path.sep`, and `path.splitSep` are read-only
+  getters. The `Path` constructor is `(name, type, parent,
+  fullpath)`, and `path.newChild()` takes `(name, type, fullpath)`.
+  `PathOpts` only has `relative` and `relativePosix`.
+  `path.childrenCache()` is removed.
+- The `dirs` argument of `path.shouldWalk()` is optional. Walks
+  only track the directories that they found when `follow` is set.
+- Unicode normalization results are no longer cached. Names that
+  are all ASCII skip normalization.
+
 ## 3.0
 
 - Make `cwd.resolve('/')` return the drive root of the cwd on

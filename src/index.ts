@@ -1,4 +1,3 @@
-import { LRUCache } from 'lru-cache'
 import { posix, win32 } from 'node:path'
 
 import { fileURLToPath } from 'node:url'
@@ -18,7 +17,6 @@ const realpathSync = rps.native
 
 import { lstat, readdir, readlink, realpath } from 'node:fs/promises'
 
-import { Minipass } from 'minipass'
 import type { Dirent, Stats } from 'node:fs'
 
 /**
@@ -200,83 +198,105 @@ const entToType = (s: Dirent | Stats) =>
                 ? IFIFO
                 : UNKNOWN
 
-// normalize unicode path names
-const normalizeCache = new LRUCache<string, string>({ max: 2 ** 12 })
-const normalize = (s: string) => {
-  const c = normalizeCache.get(s)
-  if (c) return c
-  const n = s.normalize('NFKD')
-  normalizeCache.set(s, n)
-  return n
-}
-
-const normalizeNocaseCache = new LRUCache<string, string>({ max: 2 ** 12 })
-const normalizeNocase = (s: string) => {
-  const c = normalizeNocaseCache.get(s)
-  if (c) return c
-  const n = normalize(s.toLowerCase())
-  normalizeNocaseCache.set(s, n)
-  return n
-}
+// normalize unicode path names. NFKD does not change ASCII strings.
+const nonAscii = /[^\x00-\x7f]/
+const normalize = (s: string) =>
+  nonAscii.test(s) ? s.normalize('NFKD') : s
+const normalizeNocase = (s: string) => normalize(s.toLowerCase())
 
 /**
- * Options that may be provided to the Path constructor
+ * Options that may be provided to {@link PathBase.child}
  */
 export interface PathOpts {
-  fullpath?: string
   relative?: string
   relativePosix?: string
-  parent?: PathBase
-  /**
-   * See {@link FSOption}
-   */
-  fs?: FSOption
 }
 
 /**
- * An LRUCache for storing resolved path strings or Path objects.
- * @internal
- */
-export class ResolveCache extends LRUCache<string, string> {
-  constructor() {
-    super({ max: 256 })
-  }
-}
-
-// In order to prevent blowing out the js heap by allocating hundreds of
-// thousands of Path entries when walking extremely large trees, the "children"
-// in this tree are represented by storing an array of Path entries in an
-// LRUCache, indexed by the parent.  At any time, Path.children() may return an
-// empty array, indicating that it doesn't know about any of its children, and
-// thus has to rebuild that cache.  This is fine, it just means that we don't
-// benefit as much from having the cached entries, but huge directory walks
-// don't blow out the stack, and smaller ones are still as fast as possible.
-//
-//It does impose some complexity when building up the readdir data, because we
-//need to pass a reference to the children array that we started with.
-
-/**
- * an LRUCache for storing child entries.
- * @internal
- */
-export class ChildrenCache extends LRUCache<PathBase, Children> {
-  constructor(maxSize: number = 16 * 1024) {
-    super({
-      maxSize,
-      // parent + children
-      sizeCalculation: a => a.length + 1,
-    })
-  }
-}
-
-/**
- * Array of Path objects, plus a marker indicating the first provisional entry
+ * The values that all Path objects with the same root share.
  *
  * @internal
  */
-export type Children = PathBase[] & { provisional: number }
+export interface PathContext {
+  /** the Path entry corresponding to the path root. */
+  root: PathBase
+  /** All roots found within the current PathScurry family */
+  roots: { [k: string]: PathBase }
+  /** boolean indicating whether paths are compared case-insensitively */
+  nocase: boolean
+  children: ChildrenCache
+  fs: FSValue
+}
+
+// max count of resolve() results to keep for each PathScurry
+const RESOLVE_CACHE_MAX = 256
+const resolveCacheSet = (
+  cache: Map<string, string>,
+  key: string,
+  value: string,
+) => {
+  if (cache.size >= RESOLVE_CACHE_MAX) cache.clear()
+  cache.set(key, value)
+}
+
+// In order to prevent blowing out the js heap by allocating hundreds of
+// thousands of Path entries when walking extremely large trees, a Path
+// only keeps its array of child entries while it is in the
+// ChildrenCache.  At any time, Path.children() may return an empty
+// array, indicating that it doesn't know about any of its children, and
+// thus has to rebuild that list.  This is fine, it just means that we
+// don't benefit as much from having the cached entries, but huge
+// directory walks don't blow out the heap, and smaller ones are still as
+// fast as possible.
+//
+// It does impose some complexity when building up the readdir data,
+// because we need to pass a reference to the children array that we
+// started with.
+
+/**
+ * Tracks which Path objects keep their child entries.
+ *
+ * Paths are held in two generations. A Path joins the young generation
+ * when its children are created or used. When the young generation
+ * holds more than `max` Paths, the old generation drops its children,
+ * and the young generation becomes the old one. Thus, the `max` most
+ * recently used directories always keep their children, and no more
+ * than `2 * max` do.
+ *
+ * @internal
+ */
+export class ChildrenCache {
+  max: number
+  gen: number = 1
+  young: PathBase[] = []
+  old: PathBase[] = []
+  constructor(max: number = 16 * 1024) {
+    this.max = max
+  }
+}
+
+/**
+ * Array of Path objects, plus a marker indicating the first provisional
+ * entry. A directory with many entries also has an index of them by
+ * normalized name, which is made on the first lookup of a child.
+ *
+ * @internal
+ */
+export type Children = PathBase[] & {
+  provisional: number
+  index?: Map<string, PathBase>
+}
+
+// count of child entries where a lookup by name uses the index
+const INDEX_MIN = 16
 
 const setAsCwd = Symbol('PathScurry setAsCwd')
+
+/**
+ * The number of entries that {@link PathScurryBase.iterate} holds before
+ * it waits for the consumer to take some.
+ */
+export const ITERATE_BUFFER = 1024
 
 /**
  * Path objects are sort of like a super-powered
@@ -303,28 +323,11 @@ export abstract class PathBase implements Dirent {
    */
   name: string
   /**
-   * the Path entry corresponding to the path root.
-   *
-   * @internal
-   */
-  root: PathBase
-  /**
-   * All roots found within the current PathScurry family
-   *
-   * @internal
-   */
-  roots: { [k: string]: PathBase }
-  /**
    * a reference to the parent path, or undefined in the case of root entries
    *
    * @internal
    */
   parent?: PathBase
-  /**
-   * boolean indicating whether paths are compared case-insensitively
-   * @internal
-   */
-  nocase: boolean
 
   /**
    * boolean indicating that this path is the current working directory
@@ -336,87 +339,69 @@ export abstract class PathBase implements Dirent {
    * the string or regexp used to split paths. On posix, it is `'/'`, and on
    * windows it is a RegExp matching either `'/'` or `'\\'`
    */
-  abstract splitSep: string | RegExp
+  abstract get splitSep(): string | RegExp
   /**
    * The path separator string to use when joining paths
    */
-  abstract sep: string
+  abstract get sep(): string
 
-  // potential default fs override
-  #fs: FSValue
+  #ctx: PathContext
 
-  // Stats fields
-  #dev?: number
+  // the result of the most recent successful lstat()
+  #stat?: Stats
   get dev() {
-    return this.#dev
+    return this.#stat?.dev
   }
-  #mode?: number
   get mode() {
-    return this.#mode
+    return this.#stat?.mode
   }
-  #nlink?: number
   get nlink() {
-    return this.#nlink
+    return this.#stat?.nlink
   }
-  #uid?: number
   get uid() {
-    return this.#uid
+    return this.#stat?.uid
   }
-  #gid?: number
   get gid() {
-    return this.#gid
+    return this.#stat?.gid
   }
-  #rdev?: number
   get rdev() {
-    return this.#rdev
+    return this.#stat?.rdev
   }
-  #blksize?: number
   get blksize() {
-    return this.#blksize
+    return this.#stat?.blksize
   }
-  #ino?: number
   get ino() {
-    return this.#ino
+    return this.#stat?.ino
   }
-  #size?: number
   get size() {
-    return this.#size
+    return this.#stat?.size
   }
-  #blocks?: number
   get blocks() {
-    return this.#blocks
+    return this.#stat?.blocks
   }
-  #atimeMs?: number
   get atimeMs() {
-    return this.#atimeMs
+    return this.#stat?.atimeMs
   }
-  #mtimeMs?: number
   get mtimeMs() {
-    return this.#mtimeMs
+    return this.#stat?.mtimeMs
   }
-  #ctimeMs?: number
   get ctimeMs() {
-    return this.#ctimeMs
+    return this.#stat?.ctimeMs
   }
-  #birthtimeMs?: number
   get birthtimeMs() {
-    return this.#birthtimeMs
+    return this.#stat?.birthtimeMs
   }
-  #atime?: Date
   get atime() {
-    return this.#atime
+    return this.#stat?.atime
   }
-  #mtime?: Date
   get mtime() {
-    return this.#mtime
+    return this.#stat?.mtime
   }
-  #ctime?: Date
   get ctime() {
-    return this.#ctime
+    return this.#stat?.ctime
   }
-  #birthtime?: Date
   get birthtime() {
-    return this.#birthtime
+    return this.#stat?.birthtime
   }
 
   #matchName: string
@@ -426,7 +411,8 @@ export abstract class PathBase implements Dirent {
   #relative?: string
   #relativePosix?: string
   #type: number
-  #children: ChildrenCache
+  #kids?: Children
+  #kidsGen: number = 0
   #linkTarget?: PathBase
   #realpath?: PathBase
 
@@ -459,25 +445,54 @@ export abstract class PathBase implements Dirent {
    */
   constructor(
     name: string,
-    type: number = UNKNOWN,
-    root: PathBase | undefined,
-    roots: { [k: string]: PathBase },
-    nocase: boolean,
-    children: ChildrenCache,
-    opts: PathOpts,
+    type: number,
+    from: PathBase | Omit<PathContext, 'root'>,
+    fullpath?: string,
   ) {
     this.name = name
-    this.#matchName = nocase ? normalizeNocase(name) : normalize(name)
     this.#type = type & TYPEMASK
-    this.nocase = nocase
-    this.roots = roots
-    this.root = root || this
-    this.#children = children
-    this.#fullpath = opts.fullpath
-    this.#relative = opts.relative
-    this.#relativePosix = opts.relativePosix
-    this.parent = opts.parent
-    this.#fs = this.parent ? this.parent.#fs : fsFromOption(opts.fs)
+    this.#fullpath = fullpath
+    if (#ctx in from) {
+      this.parent = from
+      this.#ctx = from.#ctx
+    } else {
+      this.#ctx = {
+        root: this,
+        roots: from.roots,
+        nocase: from.nocase,
+        children: from.children,
+        fs: from.fs,
+      }
+    }
+    this.#matchName = this.#ctx.nocase
+      ? normalizeNocase(name)
+      : normalize(name)
+  }
+
+  /**
+   * the Path entry corresponding to the path root.
+   *
+   * @internal
+   */
+  get root(): PathBase {
+    return this.#ctx.root
+  }
+
+  /**
+   * All roots found within the current PathScurry family
+   *
+   * @internal
+   */
+  get roots(): { [k: string]: PathBase } {
+    return this.#ctx.roots
+  }
+
+  /**
+   * boolean indicating whether paths are compared case-insensitively
+   * @internal
+   */
+  get nocase(): boolean {
+    return this.#ctx.nocase
   }
 
   /**
@@ -487,7 +502,7 @@ export abstract class PathBase implements Dirent {
    * @internal
    */
   get fs(): FSOption {
-    return this.#fs
+    return this.#ctx.fs
   }
 
   /**
@@ -512,14 +527,11 @@ export abstract class PathBase implements Dirent {
   /**
    * @internal
    */
-  abstract newChild(name: string, type?: number, opts?: PathOpts): PathBase
-
-  /**
-   * @internal
-   */
-  childrenCache() {
-    return this.#children
-  }
+  abstract newChild(
+    name: string,
+    type?: number,
+    fullpath?: string,
+  ): PathBase
 
   /**
    * Get the Path object referenced by the string path, resolved from this Path
@@ -556,14 +568,31 @@ export abstract class PathBase implements Dirent {
    * @internal
    */
   children(): Children {
-    const cached = this.#children.get(this)
+    const cached = this.#kids
     if (cached) {
+      if (this.#kidsGen !== this.#ctx.children.gen) this.#keepChildren()
       return cached
     }
-    const children: Children = Object.assign([], { provisional: 0 })
-    this.#children.set(this, children)
+    const children = [] as unknown as Children
+    children.provisional = 0
+    this.#kids = children
     this.#type &= ~READDIR_CALLED
+    this.#keepChildren()
     return children
+  }
+
+  // add to the young generation of the ChildrenCache
+  #keepChildren() {
+    const cache = this.#ctx.children
+    this.#kidsGen = cache.gen
+    if (cache.young.push(this) > cache.max) {
+      for (const p of cache.old) {
+        if (p.#kidsGen !== cache.gen) p.#kids = undefined
+      }
+      cache.old = cache.young
+      cache.young = []
+      cache.gen++
+    }
   }
 
   /**
@@ -589,12 +618,22 @@ export abstract class PathBase implements Dirent {
 
     // find the child
     const children = this.children()
-    const name = this.nocase
+    const name = this.#ctx.nocase
       ? normalizeNocase(pathPart)
       : normalize(pathPart)
-    for (const p of children) {
-      if (p.#matchName === name) {
-        return p
+    let index = children.index
+    if (!index && children.length >= INDEX_MIN) {
+      index = children.index = new Map()
+      for (const p of children) index.set(p.#matchName, p)
+    }
+    if (index) {
+      const p = index.get(name)
+      if (p) return p
+    } else {
+      for (const p of children) {
+        if (p.#matchName === name) {
+          return p
+        }
       }
     }
 
@@ -605,11 +644,11 @@ export abstract class PathBase implements Dirent {
     const fullpath = this.#fullpath
       ? this.#fullpath + s + pathPart
       : undefined
-    const pchild = this.newChild(pathPart, UNKNOWN, {
-      ...opts,
-      parent: this,
-      fullpath,
-    })
+    const pchild = this.newChild(pathPart, UNKNOWN, fullpath)
+    if (opts) {
+      pchild.#relative = opts.relative
+      pchild.#relativePosix = opts.relativePosix
+    }
 
     if (!this.canReaddir()) {
       pchild.#type |= ENOENT
@@ -618,6 +657,7 @@ export abstract class PathBase implements Dirent {
     // don't have to update provisional, because if we have real children,
     // then provisional is set to children.length, otherwise a lower number
     children.push(pchild)
+    index?.set(name, pchild)
     return pchild
   }
 
@@ -875,7 +915,7 @@ export abstract class PathBase implements Dirent {
    * directly.
    */
   isNamed(n: string): boolean {
-    return !this.nocase
+    return !this.#ctx.nocase
       ? this.#matchName === normalize(n)
       : this.#matchName === normalizeNocase(n)
   }
@@ -901,7 +941,7 @@ export abstract class PathBase implements Dirent {
       return undefined
     }
     try {
-      const read = await this.#fs.promises.readlink(this.fullpath())
+      const read = await this.#ctx.fs.promises.readlink(this.fullpath())
       const linkTarget = (await this.parent.realpath())?.resolve(read)
       if (linkTarget) {
         return (this.#linkTarget = linkTarget)
@@ -928,7 +968,7 @@ export abstract class PathBase implements Dirent {
       return undefined
     }
     try {
-      const read = this.#fs.readlinkSync(this.fullpath())
+      const read = this.#ctx.fs.readlinkSync(this.fullpath())
       const linkTarget = this.parent.realpathSync()?.resolve(read)
       if (linkTarget) {
         return (this.#linkTarget = linkTarget)
@@ -1025,61 +1065,55 @@ export abstract class PathBase implements Dirent {
     }
   }
 
-  #readdirAddChild(e: Dirent, c: Children) {
-    return (
-      this.#readdirMaybePromoteChild(e, c) ||
-      this.#readdirAddNewChild(e, c)
-    )
+  // add the entries that a readdir gave
+  #readdirEntries(entries: Dirent[], c: Children) {
+    if (c.provisional < c.length) {
+      this.#readdirPromote(entries, c)
+    } else {
+      for (const e of entries) this.#readdirAddNewChild(e, c)
+    }
+    this.#readdirSuccess(c)
   }
 
-  #readdirAddNewChild(e: Dirent, c: Children): PathBase {
-    // alloc new entry at head, so it's never provisional
+  // Add entries when the list has provisional children. An entry with
+  // the name of a provisional child makes that child real.
+  #readdirPromote(entries: Dirent[], c: Children) {
+    const provisional = new Map<string, PathBase>()
+    for (let i = c.provisional; i < c.length; i++) {
+      const p = c[i] as PathBase
+      provisional.set(p.#matchName, p)
+    }
+    c.length = c.provisional
+    for (const e of entries) {
+      const name = this.#ctx.nocase
+        ? normalizeNocase(e.name)
+        : normalize(e.name)
+      const p = provisional.get(name)
+      if (!p) {
+        this.#readdirAddNewChild(e, c)
+        continue
+      }
+      provisional.delete(name)
+      // retain any other flags, but set ifmt from dirent
+      p.#type = (p.#type & IFMT_UNKNOWN) | entToType(e)
+      // case sensitivity fixing when we learn the true name.
+      p.name = e.name
+      c.provisional = c.push(p)
+    }
+    // the remaining provisional children go after the real ones
+    for (const p of provisional.values()) c.push(p)
+  }
+
+  // only called when the list has no provisional children
+  #readdirAddNewChild(e: Dirent, c: Children) {
     const type = entToType(e)
-    const child = this.newChild(e.name, type, { parent: this })
+    const child = this.newChild(e.name, type)
     const ifmt = child.#type & IFMT
     if (ifmt !== IFDIR && ifmt !== IFLNK && ifmt !== UNKNOWN) {
       child.#type |= ENOTDIR
     }
-    c.unshift(child)
-    c.provisional++
-    return child
-  }
-
-  #readdirMaybePromoteChild(e: Dirent, c: Children): PathBase | undefined {
-    for (let p = c.provisional; p < c.length; p++) {
-      const pchild = c[p]
-      const name = this.nocase
-        ? normalizeNocase(e.name)
-        : normalize(e.name)
-      if (name !== pchild!.#matchName) {
-        continue
-      }
-
-      return this.#readdirPromoteChild(e, pchild!, p, c)
-    }
-  }
-
-  #readdirPromoteChild(
-    e: Dirent,
-    p: PathBase,
-    index: number,
-    c: Children,
-  ): PathBase {
-    const v = p.name
-    // retain any other flags, but set ifmt from dirent
-    p.#type = (p.#type & IFMT_UNKNOWN) | entToType(e)
-    // case sensitivity fixing when we learn the true name.
-    if (v !== e.name) p.name = e.name
-
-    // just advance provisional index (potentially off the list),
-    // otherwise we have to splice/pop it out and re-insert at head
-    if (index !== c.provisional) {
-      if (index === c.length - 1) c.pop()
-      else c.splice(index, 1)
-      c.unshift(p)
-    }
-    c.provisional++
-    return p
+    c.provisional = c.push(child)
+    c.index?.set(child.#matchName, child)
   }
 
   /**
@@ -1100,7 +1134,7 @@ export abstract class PathBase implements Dirent {
   async lstat(): Promise<PathBase | undefined> {
     if ((this.#type & ENOENT) === 0) {
       try {
-        this.#applyStat(await this.#fs.promises.lstat(this.fullpath()))
+        this.#applyStat(await this.#ctx.fs.promises.lstat(this.fullpath()))
         return this
       } catch (er) {
         this.#lstatFail((er as NodeJS.ErrnoException).code)
@@ -1114,7 +1148,7 @@ export abstract class PathBase implements Dirent {
   lstatSync(): PathBase | undefined {
     if ((this.#type & ENOENT) === 0) {
       try {
-        this.#applyStat(this.#fs.lstatSync(this.fullpath()))
+        this.#applyStat(this.#ctx.fs.lstatSync(this.fullpath()))
         return this
       } catch (er) {
         this.#lstatFail((er as NodeJS.ErrnoException).code)
@@ -1123,44 +1157,7 @@ export abstract class PathBase implements Dirent {
   }
 
   #applyStat(st: Stats) {
-    const {
-      atime,
-      atimeMs,
-      birthtime,
-      birthtimeMs,
-      blksize,
-      blocks,
-      ctime,
-      ctimeMs,
-      dev,
-      gid,
-      ino,
-      mode,
-      mtime,
-      mtimeMs,
-      nlink,
-      rdev,
-      size,
-      uid,
-    } = st
-    this.#atime = atime
-    this.#atimeMs = atimeMs
-    this.#birthtime = birthtime
-    this.#birthtimeMs = birthtimeMs
-    this.#blksize = blksize
-    this.#blocks = blocks
-    this.#ctime = ctime
-    this.#ctimeMs = ctimeMs
-    this.#dev = dev
-    this.#gid = gid
-    this.#ino = ino
-    this.#mode = mode
-    this.#mtime = mtime
-    this.#mtimeMs = mtimeMs
-    this.#nlink = nlink
-    this.#rdev = rdev
-    this.#size = size
-    this.#uid = uid
+    this.#stat = st
     const ifmt = entToType(st)
     // retain any other flags, but set the ifmt
     this.#type = (this.#type & IFMT_UNKNOWN) | ifmt | LSTAT_CALLED
@@ -1169,16 +1166,16 @@ export abstract class PathBase implements Dirent {
     }
   }
 
-  #onReaddirCB: ((
+  // callbacks for the readdirCB() call in flight, if there is one
+  #onReaddirCB?: ((
     er: NodeJS.ErrnoException | null,
     entries: Path[],
-  ) => unknown)[] = []
-  #readdirCBInFlight: boolean = false
+  ) => unknown)[]
   #callOnReaddirCB(children: Path[]) {
-    this.#readdirCBInFlight = false
-    const cbs = this.#onReaddirCB.slice()
-    this.#onReaddirCB.length = 0
-    cbs.forEach(cb => cb(null, children))
+    const cbs = this.#onReaddirCB
+    this.#onReaddirCB = undefined
+    // @ts-expect-error: always set while a readdirCB() is in flight
+    for (const cb of cbs) cb(null, children)
   }
 
   /**
@@ -1216,29 +1213,29 @@ export abstract class PathBase implements Dirent {
     }
 
     // don't have to worry about zalgo at this point.
-    this.#onReaddirCB.push(cb)
-    if (this.#readdirCBInFlight) {
+    if (this.#onReaddirCB) {
+      this.#onReaddirCB.push(cb)
       return
     }
-    this.#readdirCBInFlight = true
+    this.#onReaddirCB = [cb]
 
     // else read the directory, fill up children
     // de-provisionalize any provisional children.
     const fullpath = this.fullpath()
-    this.#fs.readdir(fullpath, { withFileTypes: true }, (er, entries) => {
-      if (er) {
-        this.#readdirFail(er.code)
-        children.provisional = 0
-      } else {
-        // @ts-expect-error: entries is always set when there is no error
-        for (const e of entries) {
-          this.#readdirAddChild(e, children)
+    this.#ctx.fs.readdir(
+      fullpath,
+      { withFileTypes: true },
+      (er, entries) => {
+        if (er) {
+          this.#readdirFail(er.code)
+          children.provisional = 0
+        } else {
+          this.#readdirEntries(entries as Dirent[], children)
         }
-        this.#readdirSuccess(children)
-      }
-      this.#callOnReaddirCB(children.slice(0, children.provisional))
-      return
-    })
+        this.#callOnReaddirCB(children.slice(0, children.provisional))
+        return
+      },
+    )
   }
 
   #asyncReaddirInFlight?: Promise<void>
@@ -1274,12 +1271,12 @@ export abstract class PathBase implements Dirent {
         res => (resolve = res),
       )
       try {
-        for (const e of await this.#fs.promises.readdir(fullpath, {
-          withFileTypes: true,
-        })) {
-          this.#readdirAddChild(e, children)
-        }
-        this.#readdirSuccess(children)
+        this.#readdirEntries(
+          await this.#ctx.fs.promises.readdir(fullpath, {
+            withFileTypes: true,
+          }),
+          children,
+        )
       } catch (er) {
         this.#readdirFail((er as NodeJS.ErrnoException).code)
         children.provisional = 0
@@ -1307,12 +1304,10 @@ export abstract class PathBase implements Dirent {
     // de-provisionalize any provisional children.
     const fullpath = this.fullpath()
     try {
-      for (const e of this.#fs.readdirSync(fullpath, {
-        withFileTypes: true,
-      })) {
-        this.#readdirAddChild(e, children)
-      }
-      this.#readdirSuccess(children)
+      this.#readdirEntries(
+        this.#ctx.fs.readdirSync(fullpath, { withFileTypes: true }),
+        children,
+      )
     } catch (er) {
       this.#readdirFail((er as NodeJS.ErrnoException).code)
       children.provisional = 0
@@ -1331,13 +1326,13 @@ export abstract class PathBase implements Dirent {
   }
 
   shouldWalk(
-    dirs: Set<PathBase | undefined>,
+    dirs?: Set<PathBase | undefined>,
     walkFilter?: (e: PathBase) => boolean,
   ): boolean {
     return (
       (this.#type & IFDIR) === IFDIR &&
       !(this.#type & ENOCHILD) &&
-      !dirs.has(this) &&
+      !dirs?.has(this) &&
       (!walkFilter || walkFilter(this))
     )
   }
@@ -1355,7 +1350,7 @@ export abstract class PathBase implements Dirent {
     if (this.#realpath) return this.#realpath
     if ((ENOREALPATH | ENOREADLINK | ENOENT) & this.#type) return undefined
     try {
-      const rp = await this.#fs.promises.realpath(this.fullpath())
+      const rp = await this.#ctx.fs.promises.realpath(this.fullpath())
       return (this.#realpath = this.resolve(rp))
     } catch {
       this.#markENOREALPATH()
@@ -1369,7 +1364,7 @@ export abstract class PathBase implements Dirent {
     if (this.#realpath) return this.#realpath
     if ((ENOREALPATH | ENOREADLINK | ENOENT) & this.#type) return undefined
     try {
-      const rp = this.#fs.realpathSync(this.fullpath())
+      const rp = this.#ctx.fs.realpathSync(this.fullpath())
       return (this.#realpath = this.resolve(rp))
     } catch {
       this.#markENOREALPATH()
@@ -1419,43 +1414,21 @@ export class PathWin32 extends PathBase {
   /**
    * Separator for generating path strings.
    */
-  sep = '\\' as const
+  get sep(): '\\' {
+    return '\\'
+  }
   /**
    * Separator for parsing path strings.
    */
-  splitSep: RegExp = eitherSep
-
-  /**
-   * Do not create new Path objects directly.  They should always be accessed
-   * via the PathScurry class or other methods on the Path class.
-   *
-   * @internal
-   */
-  constructor(
-    name: string,
-    type: number = UNKNOWN,
-    root: PathBase | undefined,
-    roots: { [k: string]: PathBase },
-    nocase: boolean,
-    children: ChildrenCache,
-    opts: PathOpts,
-  ) {
-    super(name, type, root, roots, nocase, children, opts)
+  get splitSep(): RegExp {
+    return eitherSep
   }
 
   /**
    * @internal
    */
-  newChild(name: string, type: number = UNKNOWN, opts: PathOpts = {}) {
-    return new PathWin32(
-      name,
-      type,
-      this.root,
-      this.roots,
-      this.nocase,
-      this.childrenCache(),
-      opts,
-    )
+  newChild(name: string, type: number = UNKNOWN, fullpath?: string) {
+    return new PathWin32(name, type, this, fullpath)
   }
 
   /** Resolve drive-relative paths before looking up the canonical root. */
@@ -1517,28 +1490,14 @@ export class PathPosix extends PathBase {
   /**
    * separator for parsing path strings
    */
-  splitSep = '/' as const
+  get splitSep(): '/' {
+    return '/'
+  }
   /**
    * separator for generating path strings
    */
-  sep = '/' as const
-
-  /**
-   * Do not create new Path objects directly.  They should always be accessed
-   * via the PathScurry class or other methods on the Path class.
-   *
-   * @internal
-   */
-  constructor(
-    name: string,
-    type: number = UNKNOWN,
-    root: PathBase | undefined,
-    roots: { [k: string]: PathBase },
-    nocase: boolean,
-    children: ChildrenCache,
-    opts: PathOpts,
-  ) {
-    super(name, type, root, roots, nocase, children, opts)
+  get sep(): '/' {
+    return '/'
   }
 
   /**
@@ -1558,16 +1517,8 @@ export class PathPosix extends PathBase {
   /**
    * @internal
    */
-  newChild(name: string, type: number = UNKNOWN, opts: PathOpts = {}) {
-    return new PathPosix(
-      name,
-      type,
-      this.root,
-      this.roots,
-      this.nocase,
-      this.childrenCache(),
-      opts,
-    )
+  newChild(name: string, type: number = UNKNOWN, fullpath?: string) {
+    return new PathPosix(name, type, this, fullpath)
   }
 }
 
@@ -1581,13 +1532,10 @@ export interface PathScurryOpts {
    */
   nocase?: boolean
   /**
-   * Number of Path entries to keep in the cache of Path child references.
+   * Number of directories that always keep their list of child entries.
+   * Up to twice this number can keep them. See {@link ChildrenCache}
    *
-   * Setting this higher than 65536 will dramatically increase the data
-   * consumption and construction time overhead of each PathScurry.
-   *
-   * Setting this value to 256 or lower will significantly reduce the data
-   * consumption and construction time overhead, but may also reduce resolve()
+   * A higher value uses more memory. A lower value can reduce resolve()
    * and readdir() performance on large filesystems.
    *
    * Default `16384`.
@@ -1627,8 +1575,8 @@ export abstract class PathScurryBase {
    * The Path entry corresponding to this PathScurry's current working directory.
    */
   cwd: PathBase
-  #resolveCache: ResolveCache
-  #resolvePosixCache: ResolveCache
+  #resolveCache = new Map<string, string>()
+  #resolvePosixCache = new Map<string, string>()
   #children: ChildrenCache
   /**
    * Perform path comparisons case-insensitively.
@@ -1672,8 +1620,6 @@ export abstract class PathScurryBase {
     const cwdPath = pathImpl.resolve(cwd)
     this.roots = Object.create(null)
     this.rootPath = this.parseRootPath(cwdPath)
-    this.#resolveCache = new ResolveCache()
-    this.#resolvePosixCache = new ResolveCache()
     this.#children = new ChildrenCache(childrenCacheSize)
 
     const split = cwdPath.substring(this.rootPath.length).split(sep)
@@ -1693,16 +1639,12 @@ export abstract class PathScurryBase {
     let prev: PathBase = this.root
     let len = split.length - 1
     const joinSep = pathImpl.sep
-    let abs = this.rootPath
-    let sawFirst = false
     for (const part of split) {
       const l = len--
       prev = prev.child(part, {
         relative: new Array(l).fill('..').join(joinSep),
         relativePosix: new Array(l).fill('..').join('/'),
-        fullpath: (abs += (sawFirst ? '' : joinSep) + part),
       })
-      sawFirst = true
     }
     this.cwd = prev
   }
@@ -1770,7 +1712,7 @@ export abstract class PathScurryBase {
       return cached
     }
     const result = this.cwd.resolve(r).fullpath()
-    this.#resolveCache.set(r, result)
+    resolveCacheSet(this.#resolveCache, r, result)
     return result
   }
 
@@ -1802,7 +1744,7 @@ export abstract class PathScurryBase {
       return cached
     }
     const result = this.cwd.resolve(r).fullpathPosix()
-    this.#resolvePosixCache.set(r, result)
+    resolveCacheSet(this.#resolvePosixCache, r, result)
     return result
   }
 
@@ -2147,8 +2089,8 @@ export abstract class PathScurryBase {
    * all path strings or Path objects found.
    *
    * Note that this will be extremely memory-hungry on large filesystems.
-   * In such cases, it may be better to use the stream or async iterator
-   * walk implementation.
+   * In such cases, it may be better to use the async iterator walk
+   * implementation.
    */
   walk(): Promise<PathBase[]>
   walk(
@@ -2189,12 +2131,13 @@ export abstract class PathScurryBase {
     if (!filter || filter(entry)) {
       results.push(withFileTypes ? entry : entry.fullpath())
     }
-    const dirs = new Set<PathBase>()
+    // a directory can only be found two times by way of a link
+    const dirs = follow ? new Set<PathBase>() : undefined
     const walk = (
       dir: PathBase,
       cb: (er?: NodeJS.ErrnoException) => void,
     ) => {
-      dirs.add(dir)
+      dirs?.add(dir)
       dir.readdirCB((er, entries) => {
         try {
           // ubq: not measured: readdirCB gives no error
@@ -2248,8 +2191,8 @@ export abstract class PathScurryBase {
    * all path strings or Path objects found.
    *
    * Note that this will be extremely memory-hungry on large filesystems.
-   * In such cases, it may be better to use the stream or async iterator
-   * walk implementation.
+   * In such cases, it may be better to use the async iterator walk
+   * implementation.
    */
   walkSync(): PathBase[]
   walkSync(
@@ -2290,8 +2233,10 @@ export abstract class PathScurryBase {
     if (!filter || filter(entry)) {
       results.push(withFileTypes ? entry : entry.fullpath())
     }
-    const dirs = new Set<PathBase>([entry])
-    for (const dir of dirs) {
+    // a directory can only be found two times by way of a link
+    const dirs = follow ? new Set<PathBase>([entry]) : undefined
+    const queue = [entry]
+    for (const dir of queue) {
       const entries = dir.readdirSync()
       for (const e of entries) {
         if (!filter || filter(e)) {
@@ -2303,7 +2248,8 @@ export abstract class PathScurryBase {
           if (r.isUnknown()) r.lstatSync()
         }
         if (r.shouldWalk(dirs, walkFilter)) {
-          dirs.add(r)
+          dirs?.add(r)
+          queue.push(r)
         }
       }
     }
@@ -2314,58 +2260,277 @@ export abstract class PathScurryBase {
    * Support for `for await`
    *
    * Alias for {@link PathScurryBase.iterate}
-   *
-   * Note: As of Node 19, this is very slow, compared to other methods of
-   * walking.  Consider using {@link PathScurryBase.stream} if memory overhead
-   * and backpressure are concerns, or {@link PathScurryBase.walk} if not.
    */
   [Symbol.asyncIterator]() {
     return this.iterate()
   }
 
   /**
-   * Async generator form of {@link PathScurryBase.walk}
+   * Async iterator form of {@link PathScurryBase.walk}
    *
-   * Note: As of Node 19, this is very slow, compared to other methods of
-   * walking, especially if most/all of the directory tree has been previously
-   * walked.  Consider using {@link PathScurryBase.stream} if memory overhead
-   * and backpressure are concerns, or {@link PathScurryBase.walk} if not.
+   * The walk starts on the first call to `next()`. It reads directories
+   * ahead of the consumer, and waits when it holds
+   * {@link ITERATE_BUFFER} entries that the consumer has not taken yet.
    */
-  iterate(): AsyncGenerator<PathBase, void, void>
+  iterate(): AsyncIterableIterator<PathBase>
   iterate(
     opts: WalkOptionsWithFileTypesTrue | WalkOptionsWithFileTypesUnset,
-  ): AsyncGenerator<PathBase, void, void>
+  ): AsyncIterableIterator<PathBase>
   iterate(
     opts: WalkOptionsWithFileTypesFalse,
-  ): AsyncGenerator<string, void, void>
-  iterate(opts: WalkOptions): AsyncGenerator<string | PathBase, void, void>
-  iterate(entry: string | PathBase): AsyncGenerator<PathBase, void, void>
+  ): AsyncIterableIterator<string>
+  iterate(opts: WalkOptions): AsyncIterableIterator<string | PathBase>
+  iterate(entry: string | PathBase): AsyncIterableIterator<PathBase>
   iterate(
     entry: string | PathBase,
     opts: WalkOptionsWithFileTypesTrue | WalkOptionsWithFileTypesUnset,
-  ): AsyncGenerator<PathBase, void, void>
+  ): AsyncIterableIterator<PathBase>
   iterate(
     entry: string | PathBase,
     opts: WalkOptionsWithFileTypesFalse,
-  ): AsyncGenerator<string, void, void>
+  ): AsyncIterableIterator<string>
   iterate(
     entry: string | PathBase,
     opts: WalkOptions,
-  ): AsyncGenerator<PathBase | string, void, void>
+  ): AsyncIterableIterator<PathBase | string>
   iterate(
+    entry?: string | PathBase | WalkOptions,
+    opts?: WalkOptions,
+  ): AsyncIterableIterator<PathBase | string> {
+    return this.#asyncWalk(entry, opts, false) as AsyncIterableIterator<
+      PathBase | string
+    >
+  }
+
+  /**
+   * The same walk as {@link PathScurryBase.iterate}, but each step gives
+   * an array of all the entries that are ready, instead of one entry.
+   *
+   * This is much faster than `iterate()` when most of the tree is in the
+   * cache, because it makes one promise for each array instead of one
+   * for each entry.
+   *
+   * The arrays are never empty. An array can hold the entries of more
+   * than one directory.
+   */
+  iterateBatches(): AsyncIterableIterator<PathBase[]>
+  iterateBatches(
+    opts: WalkOptionsWithFileTypesTrue | WalkOptionsWithFileTypesUnset,
+  ): AsyncIterableIterator<PathBase[]>
+  iterateBatches(
+    opts: WalkOptionsWithFileTypesFalse,
+  ): AsyncIterableIterator<string[]>
+  iterateBatches(
+    opts: WalkOptions,
+  ): AsyncIterableIterator<string[] | PathBase[]>
+  iterateBatches(
+    entry: string | PathBase,
+  ): AsyncIterableIterator<PathBase[]>
+  iterateBatches(
+    entry: string | PathBase,
+    opts: WalkOptionsWithFileTypesTrue | WalkOptionsWithFileTypesUnset,
+  ): AsyncIterableIterator<PathBase[]>
+  iterateBatches(
+    entry: string | PathBase,
+    opts: WalkOptionsWithFileTypesFalse,
+  ): AsyncIterableIterator<string[]>
+  iterateBatches(
+    entry: string | PathBase,
+    opts: WalkOptions,
+  ): AsyncIterableIterator<PathBase[] | string[]>
+  iterateBatches(
+    entry?: string | PathBase | WalkOptions,
+    opts?: WalkOptions,
+  ): AsyncIterableIterator<PathBase[] | string[]> {
+    return this.#asyncWalk(entry, opts, true) as AsyncIterableIterator<
+      PathBase[] | string[]
+    >
+  }
+
+  // the walk for iterate() and iterateBatches()
+  #asyncWalk(
     entry: string | PathBase | WalkOptions = this.cwd,
-    options: WalkOptions = {},
-  ): AsyncGenerator<PathBase | string, void, void> {
-    // iterating async over the stream is significantly more performant,
-    // especially in the warm-cache scenario, because it buffers up directory
-    // entries in the background instead of waiting for a yield for each one.
+    opts: WalkOptions = {},
+    batches: boolean,
+  ): AsyncIterableIterator<PathBase | string | (PathBase | string)[]> {
     if (typeof entry === 'string') {
       entry = this.cwd.resolve(entry)
     } else if (!(entry instanceof PathBase)) {
-      options = entry
+      opts = entry
       entry = this.cwd
     }
-    return this.stream(entry, options)[Symbol.asyncIterator]()
+    const {
+      withFileTypes = true,
+      follow = false,
+      filter,
+      walkFilter,
+    } = opts
+
+    type Result = IteratorResult<
+      PathBase | string | (PathBase | string)[],
+      undefined
+    >
+    const DONE: Result = { value: undefined, done: true }
+    // entries found, but not taken yet, start at buffer[taken]
+    let buffer: (PathBase | string)[] = []
+    let taken = 0
+    // directories to read start at queue[queued]
+    const queue: PathBase[] = [entry]
+    let queued = 0
+    // a directory can only be found two times by way of a link
+    const dirs = follow ? new Set<PathBase>(queue) : undefined
+    // count of readdir calls in flight
+    let reading = 0
+    let pumping = false
+    let ended = false
+    let failure: { er: unknown } | undefined
+    // next() calls that wait for an entry
+    const waiting: {
+      resolve: (r: Result) => void
+      reject: (er: unknown) => void
+    }[] = []
+
+    const take = (): Result => {
+      if (batches) {
+        const value = buffer
+        buffer = []
+        return { value, done: false }
+      }
+      const value = buffer[taken++] as PathBase | string
+      if (taken === buffer.length) {
+        buffer = []
+        taken = 0
+      } else if (taken >= ITERATE_BUFFER && taken * 2 >= buffer.length) {
+        buffer = buffer.slice(taken)
+        taken = 0
+      }
+      return { value, done: false }
+    }
+
+    const end = () => {
+      ended = true
+      for (const w of waiting.splice(0)) {
+        if (failure) {
+          w.reject(failure.er)
+          failure = undefined
+        } else {
+          w.resolve(DONE)
+        }
+      }
+    }
+
+    const fail = (er: unknown) => {
+      failure = { er }
+      buffer = []
+      taken = 0
+      end()
+    }
+
+    const add = (e: PathBase) => {
+      if (!filter || filter(e)) {
+        buffer.push(withFileTypes ? e : e.fullpath())
+      }
+    }
+
+    const onEntries = (entries: PathBase[]) => {
+      if (ended) return
+      try {
+        for (const e of entries) {
+          add(e)
+          let r: PathBase | undefined = e
+          if (e.isSymbolicLink()) {
+            // only traverse symlinks when following, never just because
+            // the realpath happens to be cached from some prior call.
+            if (!(follow && (r = e.realpathCached()))) continue
+          }
+          if (r.shouldWalk(dirs, walkFilter)) {
+            dirs?.add(r)
+            queue.push(r)
+          }
+        }
+      } catch (er) {
+        return fail(er)
+      }
+      reading--
+      pump()
+    }
+
+    const onReaddir = (_: unknown, entries: PathBase[]) => {
+      if (follow) {
+        const realpaths: Promise<unknown>[] = []
+        for (const e of entries) {
+          if (e.isSymbolicLink()) {
+            realpaths.push(
+              e.realpath().then(r => (r?.isUnknown() ? r.lstat() : r)),
+            )
+          }
+        }
+        if (realpaths.length) {
+          void Promise.all(realpaths).then(() => onEntries(entries))
+          return
+        }
+      }
+      onEntries(entries)
+    }
+
+    // Give entries to the next() calls that wait for them, and read
+    // directories until the buffer is full. A cached readdirCB() calls
+    // back before it returns, and that call to pump() does nothing,
+    // because this loop is still in progress.
+    const pump = () => {
+      if (pumping) return
+      pumping = true
+      while (!ended) {
+        while (waiting.length && taken < buffer.length) {
+          waiting.shift()?.resolve(take())
+        }
+        const dir = queue[queued]
+        if (!dir || buffer.length - taken >= ITERATE_BUFFER) break
+        queued++
+        reading++
+        dir.readdirCB(onReaddir, true)
+      }
+      pumping = false
+      if (
+        !ended &&
+        reading === 0 &&
+        queued === queue.length &&
+        taken === buffer.length
+      ) {
+        end()
+      }
+    }
+
+    add(entry)
+
+    return {
+      next() {
+        if (failure) {
+          const { er } = failure
+          failure = undefined
+          return Promise.reject(er)
+        }
+        if (taken < buffer.length) {
+          const result = take()
+          pump()
+          return Promise.resolve(result)
+        }
+        if (ended) return Promise.resolve(DONE)
+        return new Promise<Result>((resolve, reject) => {
+          waiting.push({ resolve, reject })
+          pump()
+        })
+      },
+      return() {
+        buffer = []
+        taken = 0
+        end()
+        return Promise.resolve(DONE)
+      },
+      [Symbol.asyncIterator]() {
+        return this
+      },
+    }
   }
 
   /**
@@ -2377,31 +2542,31 @@ export abstract class PathScurryBase {
     return this.iterateSync()
   }
 
-  iterateSync(): Generator<PathBase, void, void>
+  iterateSync(): IterableIterator<PathBase>
   iterateSync(
     opts: WalkOptionsWithFileTypesTrue | WalkOptionsWithFileTypesUnset,
-  ): Generator<PathBase, void, void>
+  ): IterableIterator<PathBase>
   iterateSync(
     opts: WalkOptionsWithFileTypesFalse,
-  ): Generator<string, void, void>
-  iterateSync(opts: WalkOptions): Generator<string | PathBase, void, void>
-  iterateSync(entry: string | PathBase): Generator<PathBase, void, void>
+  ): IterableIterator<string>
+  iterateSync(opts: WalkOptions): IterableIterator<string | PathBase>
+  iterateSync(entry: string | PathBase): IterableIterator<PathBase>
   iterateSync(
     entry: string | PathBase,
     opts: WalkOptionsWithFileTypesTrue | WalkOptionsWithFileTypesUnset,
-  ): Generator<PathBase, void, void>
+  ): IterableIterator<PathBase>
   iterateSync(
     entry: string | PathBase,
     opts: WalkOptionsWithFileTypesFalse,
-  ): Generator<string, void, void>
+  ): IterableIterator<string>
   iterateSync(
     entry: string | PathBase,
     opts: WalkOptions,
-  ): Generator<PathBase | string, void, void>
-  *iterateSync(
+  ): IterableIterator<PathBase | string>
+  iterateSync(
     entry: string | PathBase | WalkOptions = this.cwd,
     opts: WalkOptions = {},
-  ): Generator<PathBase | string, void, void> {
+  ): IterableIterator<PathBase | string> {
     if (typeof entry === 'string') {
       entry = this.cwd.resolve(entry)
     } else if (!(entry instanceof PathBase)) {
@@ -2414,242 +2579,55 @@ export abstract class PathScurryBase {
       filter,
       walkFilter,
     } = opts
-    if (!filter || filter(entry)) {
-      yield withFileTypes ? entry : entry.fullpath()
-    }
-    const dirs = new Set<PathBase>([entry])
-    for (const dir of dirs) {
-      const entries = dir.readdirSync()
-      for (const e of entries) {
-        if (!filter || filter(e)) {
-          yield withFileTypes ? e : e.fullpath()
-        }
-        let r: PathBase | undefined = e
-        if (e.isSymbolicLink()) {
-          if (!(follow && (r = e.realpathSync()))) continue
-          if (r.isUnknown()) r.lstatSync()
-        }
-        if (r.shouldWalk(dirs, walkFilter)) {
-          dirs.add(r)
-        }
-      }
-    }
-  }
+    const start = entry
+    // a directory can only be found two times by way of a link
+    const dirs = follow ? new Set<PathBase>([start]) : undefined
+    // directories to read start at queue[queued]
+    const queue = [start]
+    let queued = 0
+    // the entries of the directory in progress start at entries[i]
+    let entries: PathBase[] = []
+    let i = 0
+    let started = false
 
-  /**
-   * Stream form of {@link PathScurryBase.walk}
-   *
-   * Returns a Minipass stream that emits {@link PathBase} objects by default,
-   * or strings if `{ withFileTypes: false }` is set in the options.
-   */
-  stream(): Minipass<PathBase>
-  stream(
-    opts: WalkOptionsWithFileTypesTrue | WalkOptionsWithFileTypesUnset,
-  ): Minipass<PathBase>
-  stream(opts: WalkOptionsWithFileTypesFalse): Minipass<string>
-  stream(opts: WalkOptions): Minipass<string | PathBase>
-  stream(entry: string | PathBase): Minipass<PathBase>
-  stream(
-    entry: string | PathBase,
-    opts: WalkOptionsWithFileTypesUnset | WalkOptionsWithFileTypesTrue,
-  ): Minipass<PathBase>
-  stream(
-    entry: string | PathBase,
-    opts: WalkOptionsWithFileTypesFalse,
-  ): Minipass<string>
-  stream(
-    entry: string | PathBase,
-    opts: WalkOptions,
-  ): Minipass<string> | Minipass<PathBase>
-  stream(
-    entry: string | PathBase | WalkOptions = this.cwd,
-    opts: WalkOptions = {},
-  ): Minipass<string> | Minipass<PathBase> {
-    if (typeof entry === 'string') {
-      entry = this.cwd.resolve(entry)
-    } else if (!(entry instanceof PathBase)) {
-      opts = entry
-      entry = this.cwd
-    }
-    const {
-      withFileTypes = true,
-      follow = false,
-      filter,
-      walkFilter,
-    } = opts
-    const results = new Minipass<string | PathBase>({ objectMode: true })
-    if (!filter || filter(entry)) {
-      results.write(withFileTypes ? entry : entry.fullpath())
-    }
-    const dirs = new Set<PathBase>()
-    const queue: PathBase[] = [entry]
-    let processing = 0
-    const process = () => {
-      let paused = false
-      while (!paused) {
-        const dir = queue.shift()
-        if (!dir) {
-          if (processing === 0) results.end()
-          return
-        }
-
-        processing++
-        dirs.add(dir)
-
-        const onReaddir = (
-          er: null | NodeJS.ErrnoException,
-          entries: PathBase[],
-          didRealpaths: boolean = false,
-        ) => {
-          // ubq: not measured: readdirCB gives no error
-          if (er) return results.emit('error', er)
-          if (follow && !didRealpaths) {
-            const promises: Promise<PathBase | undefined>[] = []
-            for (const e of entries) {
-              if (e.isSymbolicLink()) {
-                promises.push(
-                  e
-                    .realpath()
-                    .then((r: PathBase | undefined) =>
-                      r?.isUnknown() ? r.lstat() : r,
-                    ),
-                )
-              }
-            }
-            if (promises.length) {
-              void Promise.all(promises).then(() =>
-                onReaddir(null, entries, true),
-              )
-              return
-            }
-          }
-
-          for (const e of entries) {
-            if (e && (!filter || filter(e))) {
-              if (!results.write(withFileTypes ? e : e.fullpath())) {
-                paused = true
-              }
-            }
-          }
-
-          processing--
-          for (const e of entries) {
-            let r: PathBase | undefined = e
-            if (e.isSymbolicLink()) {
-              // only traverse symlinks when following, never just because
-              // the realpath happens to be cached from some prior call.
-              if (!(follow && (r = e.realpathCached()))) continue
-            }
-            if (r.shouldWalk(dirs, walkFilter)) {
-              // mark as seen now, so multiple links to the same dir
-              // do not queue it more than once.
-              dirs.add(r)
-              queue.push(r)
-            }
-          }
-          if (paused && !results.flowing) {
-            results.once('drain', process)
-          } else if (!sync) {
-            process()
-          }
-        }
-
-        // zalgo containment
-        let sync = true
-        dir.readdirCB(onReaddir, true)
-        sync = false
-      }
-    }
-    process()
-    return results as Minipass<string> | Minipass<PathBase>
-  }
-
-  /**
-   * Synchronous form of {@link PathScurryBase.stream}
-   *
-   * Returns a Minipass stream that emits {@link PathBase} objects by default,
-   * or strings if `{ withFileTypes: false }` is set in the options.
-   *
-   * Will complete the walk in a single tick if the stream is consumed fully.
-   * Otherwise, will pause as needed for stream backpressure.
-   */
-  streamSync(): Minipass<PathBase>
-  streamSync(
-    opts: WalkOptionsWithFileTypesTrue | WalkOptionsWithFileTypesUnset,
-  ): Minipass<PathBase>
-  streamSync(opts: WalkOptionsWithFileTypesFalse): Minipass<string>
-  streamSync(opts: WalkOptions): Minipass<string | PathBase>
-  streamSync(entry: string | PathBase): Minipass<PathBase>
-  streamSync(
-    entry: string | PathBase,
-    opts: WalkOptionsWithFileTypesUnset | WalkOptionsWithFileTypesTrue,
-  ): Minipass<PathBase>
-  streamSync(
-    entry: string | PathBase,
-    opts: WalkOptionsWithFileTypesFalse,
-  ): Minipass<string>
-  streamSync(
-    entry: string | PathBase,
-    opts: WalkOptions,
-  ): Minipass<string> | Minipass<PathBase>
-  streamSync(
-    entry: string | PathBase | WalkOptions = this.cwd,
-    opts: WalkOptions = {},
-  ): Minipass<string> | Minipass<PathBase> {
-    if (typeof entry === 'string') {
-      entry = this.cwd.resolve(entry)
-    } else if (!(entry instanceof PathBase)) {
-      opts = entry
-      entry = this.cwd
-    }
-    const {
-      withFileTypes = true,
-      follow = false,
-      filter,
-      walkFilter,
-    } = opts
-    const results = new Minipass<string | PathBase>({ objectMode: true })
-    const dirs = new Set<PathBase>()
-    if (!filter || filter(entry)) {
-      results.write(withFileTypes ? entry : entry.fullpath())
-    }
-    const queue: PathBase[] = [entry]
-    let processing = 0
-    const process = () => {
-      let paused = false
-      while (!paused) {
-        const dir = queue.shift()
-        if (!dir) {
-          if (processing === 0) results.end()
-          return
-        }
-        processing++
-        dirs.add(dir)
-
-        const entries = dir.readdirSync()
-        for (const e of entries) {
-          if (!filter || filter(e)) {
-            if (!results.write(withFileTypes ? e : e.fullpath())) {
-              paused = true
+    return {
+      next() {
+        if (!started) {
+          started = true
+          if (!filter || filter(start)) {
+            return {
+              value: withFileTypes ? start : start.fullpath(),
+              done: false,
             }
           }
         }
-        processing--
-        for (const e of entries) {
+        while (true) {
+          while (i === entries.length) {
+            const dir = queue[queued]
+            if (!dir) return { value: undefined, done: true }
+            queued++
+            entries = dir.readdirSync()
+            i = 0
+          }
+          const e = entries[i++] as PathBase
           let r: PathBase | undefined = e
           if (e.isSymbolicLink()) {
-            if (!(follow && (r = e.realpathSync()))) continue
-            if (r.isUnknown()) r.lstatSync()
+            r = follow ? e.realpathSync() : undefined
+            if (r?.isUnknown()) r.lstatSync()
           }
-          if (r.shouldWalk(dirs, walkFilter)) {
+          if (r?.shouldWalk(dirs, walkFilter)) {
+            dirs?.add(r)
             queue.push(r)
           }
+          if (!filter || filter(e)) {
+            return { value: withFileTypes ? e : e.fullpath(), done: false }
+          }
         }
-      }
-      if (paused && !results.flowing) results.once('drain', process)
+      },
+      [Symbol.iterator]() {
+        return this
+      },
     }
-    process()
-    return results as Minipass<string> | Minipass<PathBase>
   }
 
   chdir(path: string | Path = this.cwd) {
@@ -2749,9 +2727,6 @@ export class PathScurryWin32 extends PathScurryBase {
     }
     super(cwd, win32, '\\', { ...opts, nocase })
     this.nocase = nocase
-    for (let p: PathBase | undefined = this.cwd; p; p = p.parent) {
-      p.nocase = this.nocase
-    }
   }
 
   /** Drive-relative arguments need Windows resolution before they can be joined. */
@@ -2781,15 +2756,12 @@ export class PathScurryWin32 extends PathScurryBase {
    * @internal
    */
   newRoot(fs: FSValue) {
-    return new PathWin32(
-      this.rootPath,
-      IFDIR,
-      undefined,
-      this.roots,
-      this.nocase,
-      this.childrenCache(),
-      { fs },
-    )
+    return new PathWin32(this.rootPath, IFDIR, {
+      roots: this.roots,
+      nocase: this.nocase,
+      children: this.childrenCache(),
+      fs,
+    })
   }
 
   /**
@@ -2834,15 +2806,12 @@ export class PathScurryPosix extends PathScurryBase {
    * @internal
    */
   newRoot(fs: FSValue) {
-    return new PathPosix(
-      this.rootPath,
-      IFDIR,
-      undefined,
-      this.roots,
-      this.nocase,
-      this.childrenCache(),
-      { fs },
-    )
+    return new PathPosix(this.rootPath, IFDIR, {
+      roots: this.roots,
+      nocase: this.nocase,
+      children: this.childrenCache(),
+      fs,
+    })
   }
 
   /**

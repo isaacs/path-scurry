@@ -4,7 +4,7 @@ console.log(`comparing performance against a naive fs readdir walk`)
 
 // note that the "reuse pw" cases are MUCH faster for item counts up
 // to 150k or so. The sync reuse case is so wildly fast in that case
-// because it is just benchmarking the LRUCache.  The async case is
+// because it is just benchmarking the children cache.  The async case is
 // gated by the speed of Promise resolution.
 //
 // Above 200k - 300k entries, the advantage starts to decline, as it
@@ -132,26 +132,23 @@ const pwWalkFreshIterateSync = (done: () => unknown) => {
   }
   done()
 }
-const pwWalkFreshStriterateSync = (done: () => unknown) => {
-  for (const _ of new PathScurry(dir).streamSync()) {
-  }
-  done()
-}
 // const pwWalkFreshForOf = (done: () => unknown) => {
 //   for (const _ of new PathScurry(dir)) {
 //   }
 //   done()
 // }
-const pwWalkFreshIterate = (done: () => unknown) => {
+const pwWalkFreshBatches = (done: () => unknown) => {
   const x = async () => {
-    for await (const _ of new PathScurry(dir).iterate()) {
+    for await (const batch of new PathScurry(dir).iterateBatches()) {
+      for (const _ of batch) {
+      }
     }
   }
   void x().then(done)
 }
-const pwWalkFreshStriterate = (done: () => unknown) => {
+const pwWalkFreshIterate = (done: () => unknown) => {
   const x = async () => {
-    for await (const _ of new PathScurry(dir).stream()) {
+    for await (const _ of new PathScurry(dir).iterate()) {
     }
   }
   void x().then(done)
@@ -163,13 +160,6 @@ const pwWalkFreshStriterate = (done: () => unknown) => {
 //   }
 //   x().then(done)
 // }
-const pwWalkFreshStream = (done: () => unknown) => {
-  new PathScurry(dir).stream().on('end', done).resume()
-}
-const pwWalkFreshStreamSync = (done: () => unknown) => {
-  new PathScurry(dir).streamSync().resume()
-  done()
-}
 
 const pwWalkReuseAsync = (done: () => unknown) => {
   void pwReuse.walk().then(done)
@@ -188,6 +178,15 @@ const pwWalkReuseIterateSync = (done: () => unknown) => {
 //   }
 //   done()
 // }
+const pwWalkReuseBatches = (done: () => unknown) => {
+  const x = async () => {
+    for await (const batch of pwReuse.iterateBatches()) {
+      for (const _ of batch) {
+      }
+    }
+  }
+  void x().then(done)
+}
 const pwWalkReuseIterate = (done: () => unknown) => {
   const x = async () => {
     for await (const _ of pwReuse.iterate()) {
@@ -202,25 +201,6 @@ const pwWalkReuseIterate = (done: () => unknown) => {
 //   }
 //   x().then(done)
 // }
-const pwWalkReuseStream = (done: () => unknown) => {
-  pwReuse.stream().on('end', done).resume()
-}
-const pwWalkReuseStreamSync = (done: () => unknown) => {
-  pwReuse.streamSync().resume()
-  done()
-}
-const pwWalkReuseStriterate = (done: () => unknown) => {
-  const x = async () => {
-    for await (const _ of pwReuse.stream()) {
-    }
-  }
-  void x().then(done)
-}
-const pwWalkReuseStriterateSync = (done: () => unknown) => {
-  for (const _ of pwReuse.streamSync()) {
-  }
-  done()
-}
 
 const walkFreshPWSyncRecurse =
   (check: boolean = true) =>
@@ -636,28 +616,22 @@ const cases: () => (
   | string
 )[] = () => [
   'Fresh PathScurry.walk()',
-  ['stream', pwWalkFreshStream],
-  ['sync stream', pwWalkFreshStreamSync],
   ['async walk', pwWalkFreshAsync],
   [' sync walk', pwWalkFreshSync],
   ['async iter', pwWalkFreshIterate],
+  ['async batches', pwWalkFreshBatches],
   [' sync iter', pwWalkFreshIterateSync],
-  ['async stream iter', pwWalkFreshStriterate],
-  [' sync stream iter', pwWalkFreshStriterateSync],
   // no discernable difference between for/[await/]of and
   // calling the iterator directly.
   // ['  fao', pwWalkFreshForAwaitOf],
   // ['   fo', pwWalkFreshForOf],
 
   'Reuse PathScurry.walk()',
-  ['  stream', pwWalkReuseStream],
-  ['sync stream', pwWalkReuseStreamSync],
   ['async walk', pwWalkReuseAsync],
   [' sync walk', pwWalkReuseSync],
   ['async iter', pwWalkReuseIterate],
+  ['async batches', pwWalkReuseBatches],
   [' sync iter', pwWalkReuseIterateSync],
-  ['async stream iter', pwWalkReuseStriterate],
-  [' sync stream iter', pwWalkReuseStriterateSync],
   // ['  fao', pwWalkReuseForAwaitOf],
   // ['   fo', pwWalkReuseForOf],
 
@@ -739,9 +713,7 @@ const main = async () => {
     const [name, fn] = entry
     process.stdout.write(`  ${name}: `.padStart(namelen + 6))
     const score = await run(fn)
-    const r = Math.floor(score)
-    const d = '.' + Math.floor((score - r) * 1000)
-    console.log(`${Math.round(score)}`.padStart(5) + d)
+    console.log(score.toFixed(3).padStart(9))
   }
 }
 
