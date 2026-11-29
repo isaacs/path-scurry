@@ -1821,6 +1821,20 @@ test('chdir', async () => {
   )
 })
 
+test('chdir invalidates resolve() and resolvePosix() caches', () => {
+  const ps = new PathScurry('/some/cwd/a')
+  const before = ps.resolve('file.txt')
+  const beforePosix = ps.resolvePosix('file.txt')
+  assert.equal(before, ps.cwd.resolve('file.txt').fullpath())
+  assert.equal(beforePosix, ps.cwd.resolve('file.txt').fullpathPosix())
+  ps.chdir('../b')
+  const expect = ps.cwd.resolve('file.txt')
+  assert.notEqual(ps.resolve('file.txt'), before)
+  assert.equal(ps.resolve('file.txt'), expect.fullpath())
+  assert.notEqual(ps.resolvePosix('file.txt'), beforePosix)
+  assert.equal(ps.resolvePosix('file.txt'), expect.fullpathPosix())
+})
+
 describe('link targets in multiply nested symlinks', () => {
   const cwd = testdir({
     dir_baz: {

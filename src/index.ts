@@ -2655,6 +2655,10 @@ export abstract class PathScurryBase {
   chdir(path: string | Path = this.cwd) {
     const oldCwd = this.cwd
     this.cwd = typeof path === 'string' ? this.cwd.resolve(path) : path
+    // resolve() caches are keyed on relative path strings, so they are
+    // only valid for the cwd that was in effect when they were filled.
+    this.#resolveCache.clear()
+    this.#resolvePosixCache.clear()
     this.cwd[setAsCwd](oldCwd)
   }
 }
