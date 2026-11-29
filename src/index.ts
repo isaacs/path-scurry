@@ -1067,6 +1067,8 @@ export abstract class PathBase implements Dirent {
 
   // add the entries that a readdir gave
   #readdirEntries(entries: Dirent[], c: Children) {
+    // another read of the directory got the entries first
+    if (c.provisional) return
     if (c.provisional < c.length) {
       this.#readdirPromote(entries, c)
     } else {

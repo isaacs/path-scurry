@@ -1551,6 +1551,30 @@ test('inflight readdirCB calls', () =>
     }
   }))
 
+test('reads of a directory that overlap add each entry one time', async () => {
+  const td = testdir({ a: '', b: '', c: {} })
+  const names = ['a', 'b', 'c']
+  const sorted = (entries: PathBase[]) => entries.map(e => e.name).sort()
+
+  const pw = new PathScurry(td)
+  const async = pw.cwd.readdir()
+  const sync = pw.cwd.readdirSync()
+  assert.deepEqual(sorted(sync), names)
+  assert.deepEqual(await async, sync)
+  assert.deepEqual(pw.cwd.readdirCached(), sync)
+
+  const pw2 = new PathScurry(td)
+  const cb = new Promise<PathBase[]>(res =>
+    pw2.cwd.readdirCB((_, entries) => res(entries)),
+  )
+  const sync2 = pw2.cwd.readdirSync()
+  assert.deepEqual(sorted(sync2), names)
+  assert.deepEqual(await cb, sync2)
+  // a lookup of a missing name adds a provisional child
+  pw2.cwd.resolve('missing')
+  assert.deepEqual(pw2.cwd.readdirCached(), sync2)
+})
+
 test('inflight async readdir calls', () =>
   new Promise<void>(end => {
     const td: { [k: string]: {} } = {}
