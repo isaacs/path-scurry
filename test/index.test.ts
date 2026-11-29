@@ -1886,3 +1886,43 @@ test('walk rejects predicate errors', async () => {
     { message: linkError.message },
   )
 })
+
+test('stream and iterate do not follow cached symlinks without follow:true', async () => {
+  const td = testdir({
+    root: {
+      real: { f: '' },
+      link1: symlink('real'),
+      escape: symlink('../outside'),
+    },
+    outside: { secret: '' },
+  })
+  const root = resolve(td, 'root')
+  const rel = (e: PathBase) => e.relativePosix()
+  const expect = ['', 'escape', 'link1', 'real', 'real/f']
+
+  const collect = (s: AsyncIterable<PathBase> | Iterable<PathBase>) =>
+    (async () => {
+      const r: string[] = []
+      for await (const e of s) r.push(rel(e))
+      return r.sort()
+    })()
+
+  // warm the cache with a follow:true walk
+  const p = new PathScurry(root)
+  assert.deepEqual(await collect(p.stream({ follow: false })), expect)
+  await collect(p.stream({ follow: true }))
+  assert.deepEqual(await collect(p.stream({ follow: false })), expect)
+  assert.deepEqual(await collect(p.iterate({ follow: false })), expect)
+  assert.deepEqual(await collect(p.stream()), expect)
+  assert.deepEqual(await collect(p.streamSync({ follow: false })), expect)
+  assert.deepEqual(await collect(p.iterateSync({ follow: false })), expect)
+  assert.deepEqual((await p.walk({ follow: false })).map(rel).sort(), expect)
+
+  // warm the cache with realpath() + lstat() of a link target
+  const q = new PathScurry(root)
+  const target = await q.realpath(q.cwd.resolve('escape'))
+  assert(target)
+  await q.lstat(target)
+  assert.deepEqual(await collect(q.stream({ follow: false })), expect)
+  assert.deepEqual(await collect(q.iterate({ follow: false })), expect)
+})

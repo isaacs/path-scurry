@@ -2534,8 +2534,16 @@ export abstract class PathScurryBase {
 
           processing--
           for (const e of entries) {
-            const r = e.realpathCached() || e
+            let r: PathBase | undefined = e
+            if (e.isSymbolicLink()) {
+              // only traverse symlinks when following, never just because
+              // the realpath happens to be cached from some prior call.
+              if (!(follow && (r = e.realpathCached()))) continue
+            }
             if (r.shouldWalk(dirs, walkFilter)) {
+              // mark as seen now, so multiple links to the same dir
+              // do not queue it more than once.
+              dirs.add(r)
               queue.push(r)
             }
           }
