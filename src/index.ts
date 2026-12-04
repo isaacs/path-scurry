@@ -117,12 +117,18 @@ const fsFromOption = (fsOption?: FSOption): FSValue =>
 const uncDriveRegexp = /^\\\\\?\\([a-z]:)\\?$/i
 const uncLongRegexp = /^\\\\\?\\UNC\\([^\\]+\\[^\\]+)\\?$/i
 const uncShareRegexp = /^\\\\[^\\?]+\\[^\\]+$/
-const uncToDrive = (rootPath: string): string =>
-  rootPath
-    .replace(/\//g, '\\')
-    .replace(uncDriveRegexp, '$1\\')
-    .replace(uncLongRegexp, '\\\\$1\\')
-    .replace(uncShareRegexp, '$&\\')
+const uncToDrive = (rootPath: string): string => {
+  const p = rootPath.includes('/')
+    ? rootPath.replace(/\//g, '\\')
+    : rootPath
+  // each of the other replacements needs a leading \\
+  return p.startsWith('\\\\')
+    ? p
+        .replace(uncDriveRegexp, '$1\\')
+        .replace(uncLongRegexp, '\\\\$1\\')
+        .replace(uncShareRegexp, '$&\\')
+    : p
+}
 
 // path.win32.parse() only finds the //?/UNC/ of a long UNC root
 const longUncRoot =
@@ -1695,6 +1701,9 @@ export class PathWin32 extends PathBase {
    * @internal
    */
   getRootString(path: string): string {
+    // a root starts with a separator, or a drive letter and a colon
+    const c = path.charCodeAt(0)
+    if (c !== 47 && c !== 92 && path.charCodeAt(1) !== 58) return ''
     return longUncRoot.exec(path)?.[0] ?? win32.parse(path).root
   }
 
@@ -1707,12 +1716,10 @@ export class PathWin32 extends PathBase {
     if (rootPath === this.root.name || /^[\\/]$/.test(rootPath)) {
       return this.root
     }
-    // ok, not that one, check if it matches another we know about
-    for (const [compare, root] of Object.entries(this.roots)) {
-      if (this.sameRoot(rootPath, compare)) {
-        return (this.roots[rootPath] = root)
-      }
-    }
+    // ok, not that one, check if it matches another we know about.
+    // rootPath is already in the form that sameRoot() compares.
+    const known = this.roots[rootPath]
+    if (known) return known
     // otherwise, have to create a new one.
     return (this.roots[rootPath] = new PathScurryWin32(rootPath, {
       nocase: this.nocase,
