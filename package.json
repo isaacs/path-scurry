@@ -1,6 +1,6 @@
 {
   "name": "path-scurry",
-  "version": "4.1.0",
+  "version": "4.1.1",
   "description": "walk paths fast and efficiently",
   "author": "Isaac Z. Schlueter <i@izs.me> (https://blog.izs.me)",
   "main": "./dist/commonjs/index.js",
