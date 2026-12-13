@@ -74,6 +74,31 @@ test('win32 drive-relative paths resolve from the current directory', () => {
   assert.equal(scurry.cwd.resolve('D:x').fullpath(), otherDrive)
 })
 
+test('win32 device roots keep the separator before children', () => {
+  const scurry = new PathScurryWin32('C:\\foo\\bar')
+  const cases: [string, string][] = [
+    ['\\\\.\\pipe\\x', '\\\\.\\PIPE\\x'],
+    ['//./pipe/x', '\\\\.\\PIPE\\x'],
+    ['\\\\.\\pipe\\a\\b', '\\\\.\\PIPE\\a\\b'],
+    ['\\\\.\\C:\\x', '\\\\.\\C:\\x'],
+    ['\\\\?\\Volume{1234}\\x', '\\\\?\\VOLUME{1234}\\x'],
+  ]
+  for (const [input, expected] of cases) {
+    assert.equal(scurry.cwd.resolve(input).fullpath(), expected, input)
+    assert.equal(scurry.resolve(input), expected, input)
+  }
+  // the root itself is the same entry with or without a trailing separator
+  const pipe = scurry.cwd.resolve('\\\\.\\pipe\\x')
+  assert.equal(scurry.cwd.resolve('\\\\.\\pipe'), pipe.root)
+  assert.equal(scurry.cwd.resolve('\\\\.\\pipe\\'), pipe.root)
+  assert.equal(pipe.root.fullpath(), '\\\\.\\PIPE\\')
+  assert.equal(scurry.dirname('\\\\.\\pipe\\x'), '\\\\.\\PIPE\\')
+  // and as a cwd
+  const inPipe = new PathScurryWin32('\\\\.\\pipe\\x')
+  assert.equal(inPipe.cwd.fullpath(), '\\\\.\\PIPE\\x')
+  assert.equal(inPipe.cwd.resolve('\\\\.\\pipe\\x'), inPipe.cwd)
+})
+
 test('drive-relative paths retain cwd after ancestor cache eviction', () => {
   const scurry = new PathScurryWin32('C:\\foo\\bar', {
     childrenCacheSize: 3,

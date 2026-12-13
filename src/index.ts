@@ -116,7 +116,7 @@ const fsFromOption = (fsOption?: FSOption): FSValue =>
 // //host/share into \\host\share\
 const uncDriveRegexp = /^\\\\\?\\([a-z]:)\\?$/i
 const uncLongRegexp = /^\\\\\?\\UNC\\([^\\]+\\[^\\]+)\\?$/i
-const uncShareRegexp = /^\\\\[^\\?]+\\[^\\]+$/
+const uncShareRegexp = /^(\\\\[^\\?]+\\[^\\]+)\\?$/
 const uncToDrive = (rootPath: string): string => {
   const p = rootPath.includes('/')
     ? rootPath.replace(/\//g, '\\')
@@ -126,7 +126,7 @@ const uncToDrive = (rootPath: string): string => {
     ? p
         .replace(uncDriveRegexp, '$1\\')
         .replace(uncLongRegexp, '\\\\$1\\')
-        .replace(uncShareRegexp, '$&\\')
+        .replace(uncShareRegexp, '$1\\')
     : p
 }
 
@@ -3006,7 +3006,12 @@ export class PathScurryWin32 extends PathScurryBase {
     // if the path starts with a single separator, it's not a UNC, and we'll
     // just get separator as the root, and driveFromUNC will return \
     // In that case, mount \ on the root from the cwd.
-    return win32.parse(dir).root.toUpperCase()
+    // A device root like \.\pipe or \?\Volume{...} has no trailing
+    // separator in the parse result, but roots are joined to their
+    // children without adding one, so it must end with a separator
+    // like drive and UNC roots do.
+    const root = win32.parse(dir).root.toUpperCase()
+    return root.endsWith('\\') ? root : root + '\\'
   }
 
   /**
