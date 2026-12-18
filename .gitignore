@@ -1,23 +1,2 @@
-# ignore most things, include a handful of others
-/*
-/.*
-!/src
-!/.tshy
-!/package.json
-!/package-lock.json
-!/README.md
-!/CONTRIBUTING.md
-!/LICENSE{,.*}
-!/CHANGELOG.md
-!/example
-!/scripts
-!/ubq-snapshots
-!/test
-!/.gitignore
-!/.github
-!/.gitattributes
-!/tsconfig*.json
-!/typedoc.json
-!/.oxlintrc.json
-!/.oxfmtrc.json
-!/.claude
+/docs
+/node_modules

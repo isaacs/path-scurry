@@ -62,7 +62,7 @@ export interface FSOption {
   [k: string]: unknown
 }
 
-interface FSValue {
+export interface FSValue {
   lstatSync: (path: string) => Stats
   readdir: (
     path: string,
@@ -1510,7 +1510,7 @@ export abstract class PathBase implements Dirent {
 
   /**
    * Internal method to mark this Path object as the scurry cwd,
-   * called by {@link PathScurry#chdir}
+   * called by {@link PathScurryBase#chdir}
    *
    * @internal
    */
