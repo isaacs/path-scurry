@@ -1721,10 +1721,13 @@ export class PathWin32 extends PathBase {
     const known = this.roots[rootPath]
     if (known) return known
     // otherwise, have to create a new one.
-    return (this.roots[rootPath] = new PathScurryWin32(rootPath, {
+    const root = new PathScurryWin32(rootPath, {
       nocase: this.nocase,
       fs: this.fs,
-    }).root)
+    }).root
+    // it is the cwd of the scurry that made it, but not of this one
+    root.isCWD = false
+    return (this.roots[rootPath] = root)
   }
 
   /**

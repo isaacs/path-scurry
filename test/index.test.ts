@@ -1773,6 +1773,28 @@ test('relative paths when constructed at the root', () => {
   assert.equal(pw.relativePosix('C:\\a\\b'), 'a/b')
 })
 
+test('paths on other windows roots are not relative to the cwd', () => {
+  for (const cwd of ['C:\\', 'C:\\x']) {
+    const pw = new PathScurryWin32(cwd)
+    assert.equal(pw.cwd.isCWD, true)
+    assert.equal(pw.cwd.resolve('D:\\a').root.isCWD, false)
+    assert.equal(pw.relative('D:\\'), 'D:\\')
+    assert.equal(pw.relative('D:\\a'), 'D:\\a')
+    assert.equal(pw.relativePosix('D:\\a'), '//?/D:/a')
+    assert.equal(pw.relative('//host/share/a'), '\\\\HOST\\SHARE\\a')
+    assert.equal(pw.relativePosix('//host/share/a'), '//HOST/SHARE/a')
+    // the cwd moves to another root, and then back
+    pw.chdir('D:\\')
+    assert.equal(pw.cwd.isCWD, true)
+    assert.equal(pw.root.isCWD, false)
+    assert.equal(pw.relative('D:\\a'), 'a')
+    assert.equal(pw.relative('C:\\a'), 'C:\\a')
+    pw.chdir(cwd)
+    assert.equal(pw.cwd.resolve('D:\\').isCWD, false)
+    assert.equal(pw.relative('D:\\a'), 'D:\\a')
+  }
+})
+
 test('chdir', async () => {
   const ps = new PathScurry()
   const oldCwd = ps.cwd
