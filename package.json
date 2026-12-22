@@ -8,6 +8,10 @@
   "exports": {
     "./package.json": "./package.json",
     "./raw": {
+      "module-sync": {
+        "types": "./dist/esm/index.d.ts",
+        "default": "./dist/esm/index.js"
+      },
       "import": {
         "types": "./dist/esm/index.d.ts",
         "default": "./dist/esm/index.js"
@@ -18,6 +22,10 @@
       }
     },
     ".": {
+      "module-sync": {
+        "types": "./dist/esm/index.d.ts",
+        "default": "./dist/esm/index.min.js"
+      },
       "import": {
         "types": "./dist/esm/index.d.ts",
         "default": "./dist/esm/index.min.js"
@@ -77,6 +85,7 @@
     "url": "git+https://github.com/isaacs/path-scurry"
   },
   "tshy": {
+    "moduleSync": true,
     "typescript": "typescript-7",
     "selfLink": false,
     "exports": {
