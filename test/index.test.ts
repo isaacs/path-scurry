@@ -1759,6 +1759,20 @@ test('new windows roots use the same fs', async () => {
   assert.equal(pc.cwd.resolve('D:\\x').root.nocase, false)
 })
 
+test('relative paths when constructed at the root', () => {
+  const ps = new PathScurryPosix('/')
+  assert.equal(ps.cwd.relative(), '')
+  assert.equal(ps.cwd.relativePosix(), '')
+  assert.equal(ps.relative('/a'), 'a')
+  assert.equal(ps.relativePosix('/a/b'), 'a/b')
+
+  const pw = new PathScurryWin32('C:\\')
+  assert.equal(pw.cwd.relative(), '')
+  assert.equal(pw.cwd.relativePosix(), '')
+  assert.equal(pw.relative('C:\\a'), 'a')
+  assert.equal(pw.relativePosix('C:\\a\\b'), 'a/b')
+})
+
 test('chdir', async () => {
   const ps = new PathScurry()
   const oldCwd = ps.cwd

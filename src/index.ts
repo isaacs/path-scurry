@@ -1904,6 +1904,7 @@ export abstract class PathScurryBase {
       })
     }
     this.cwd = prev
+    prev.isCWD = true
   }
 
   /**
