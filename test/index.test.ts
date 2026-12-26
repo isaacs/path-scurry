@@ -654,6 +654,8 @@ describe('readdir, simple basic', () => {
       }))
     test('noent again (cached failure)', () =>
       new Promise<void>(end => {
+        // put the failure in the cache
+        pw.readdirSync('noent')
         let sync = true
         pw.cwd.resolve('noent').readdirCB((er, entries) => {
           assert.equal(er, null)
@@ -665,6 +667,8 @@ describe('readdir, simple basic', () => {
       }))
     test('noent again, zalgo (cached failure)', () =>
       new Promise<void>(end => {
+        // put the failure in the cache
+        pw.readdirSync('noent')
         let sync = true
         pw.cwd.resolve('noent').readdirCB((er, entries) => {
           assert.equal(er, null)
@@ -1137,9 +1141,8 @@ describe('eloop', () => {
     'aa/b/cc/d/ee/f/gg',
     'a/bb/c/dd/e/ff/g',
   ]
-  let syncResults: { [k: string]: string | undefined } = {}
-  let asyncResults: { [k: string]: string | undefined } = {}
   test('sync', () => {
+    const syncResults: { [k: string]: string | undefined } = {}
     const pw = new PathScurry(td)
     // readlink on a noent is
     for (const p of paths) {
@@ -1164,11 +1167,12 @@ describe('eloop', () => {
     assert.deepEqual(sr2, syncResults)
   })
   test('async', async () => {
+    const asyncResults: { [k: string]: string | undefined } = {}
     const pw = new PathScurry(td)
     for (const p of paths) {
       asyncResults[p] = await pw.realpath(p)
     }
-    assert.snapshot(norm(syncResults))
+    assert.snapshot(norm(asyncResults))
     const ar2: typeof asyncResults = {}
     for (const p of paths) {
       const entry = await pw.realpath(p, { withFileTypes: true })
@@ -1247,7 +1251,9 @@ describe('walking', () => {
               const entries = new Set<PathBase>()
               const paths = new Set<string>()
 
-              test('initial walk, sync', async () => {
+              // Each test compares with this walk, so it must not be in
+              // a test: a test can run without the tests before it.
+              beforeAll(() => {
                 // if not following, then just take the default args when we
                 // walk to get the entries, to cover that code path.
                 const syncWalk = opts
@@ -1260,6 +1266,9 @@ describe('walking', () => {
                   entries.add(e)
                   paths.add(e.fullpath())
                 }
+              })
+
+              test('initial walk, sync', async () => {
                 assert.snapshot(norm(paths))
               })
 
