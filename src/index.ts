@@ -2644,6 +2644,7 @@ export abstract class PathScurryBase {
     let reading = 0
     let pumping = false
     let ended = false
+    let started = false
     let failure: { er: unknown } | undefined
     // next() calls that wait for an entry
     const waiting: {
@@ -2762,10 +2763,18 @@ export abstract class PathScurryBase {
       }
     }
 
-    add(entry)
+    const start = entry
 
     return {
       next() {
+        if (!started && !ended) {
+          started = true
+          try {
+            add(start)
+          } catch (er) {
+            fail(er)
+          }
+        }
         if (failure) {
           const { er } = failure
           failure = undefined
