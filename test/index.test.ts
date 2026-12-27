@@ -894,6 +894,73 @@ describe('readdir with provisionals', () => {
     // re-trigger a ENOTDIR for coverage
     assert.equal(pw.lstatSync('a/c'), undefined)
   })
+
+  test('fresh readdir/lstat clears stale negative state', () => {
+    const td = testdir({ a: '', link: symlink('target') })
+    const pw = new PathScurry(td)
+
+    // entries that do not exist yet, then are created: a directory
+    // with a child, and a plain file
+    const z = pw.cwd.resolve('x/y/z')
+    const x = pw.cwd.resolve('x')
+    const y = pw.cwd.resolve('x/y')
+    assert.equal(x.lstatSync(), undefined)
+    assert.equal(x.isENOENT(), true)
+    assert.equal(y.isENOENT(), true)
+    assert.equal(z.isENOENT(), true)
+    const plain = pw.cwd.resolve('plain')
+    assert.equal(plain.lstatSync(), undefined)
+    assert.equal(plain.isENOENT(), true)
+
+    fs.mkdirSync(td + '/x/y', { recursive: true })
+    writeFileSync(td + '/x/y/z', '')
+    writeFileSync(td + '/plain', '')
+
+    // the parent readdir promotes both, proving that they exist
+    assert.deepEqual(
+      new Set(pw.readdirSync('', { withFileTypes: false })),
+      new Set(['a', 'link', 'plain', 'x']),
+    )
+    assert.equal(x.isDirectory(), true)
+    assert.equal(x.isENOENT(), false)
+    assert.equal(y.isENOENT(), false)
+    assert.equal(z.isENOENT(), false)
+    assert.deepEqual(
+      x.readdirSync().map(e => e.name),
+      ['y'],
+    )
+    assert.equal(z.lstatSync()?.isFile(), true)
+    assert.equal(plain.isFile(), true)
+    assert.equal(plain.isENOENT(), false)
+    assert.equal(plain.lstatSync()?.isFile(), true)
+
+    // a file replaced by a directory: a fresh lstat proves the
+    // change, so the cached ENOTDIR state must not block readdir
+    const a = pw.cwd.resolve('a')
+    const ab = pw.cwd.resolve('a/b')
+    assert.equal(a.lstatSync()?.isFile(), true)
+    assert.equal(ab.lstatSync(), undefined)
+    assert.equal(ab.isENOENT(), true)
+    assert.equal(a.canReaddir(), false)
+    rimrafSync(td + '/a')
+    fs.mkdirSync(td + '/a')
+    writeFileSync(td + '/a/b', '')
+    assert.equal(a.lstatSync()?.isDirectory(), true)
+    assert.equal(a.canReaddir(), true)
+    assert.equal(ab.isENOENT(), false)
+    assert.deepEqual(
+      a.readdirSync().map(e => e.name),
+      ['b'],
+    )
+
+    // a dangling link whose target is created: a fresh lstat
+    // allows realpath to be retried
+    const link = pw.cwd.resolve('link')
+    assert.equal(link.realpathSync(), undefined)
+    writeFileSync(td + '/target', '')
+    assert.equal(link.lstatSync()?.isSymbolicLink(), true)
+    assert.equal(link.realpathSync()?.name, 'target')
+  })
 })
 
 test('all the IFMTs!', async () => {

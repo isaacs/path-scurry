@@ -1178,8 +1178,17 @@ export abstract class PathBase implements Dirent {
         continue
       }
       provisional.delete(name)
+      const type = entToType(e)
+      // a fresh readdir proves that the entry exists, so any
+      // cached negative state is stale
+      p.#clearStaleState(
+        type === IFDIR || type === IFLNK || type === UNKNOWN,
+      )
       // retain any other flags, but set ifmt from dirent
-      p.#type = (p.#type & IFMT_UNKNOWN) | entToType(e)
+      p.#type = (p.#type & IFMT_UNKNOWN) | type
+      if (type !== IFDIR && type !== IFLNK && type !== UNKNOWN) {
+        p.#type |= ENOTDIR
+      }
       // case sensitivity fixing when we learn the true name.
       p.name = e.name
       c.provisional = c.push(p)
@@ -1254,11 +1263,36 @@ export abstract class PathBase implements Dirent {
   #applyStat(st: Stats) {
     this.#stat = st
     const ifmt = entToType(st)
+    // a successful lstat proves that the entry exists, so any
+    // cached negative state is stale
+    this.#clearStaleState(
+      ifmt === IFDIR || ifmt === IFLNK || ifmt === UNKNOWN,
+    )
     // retain any other flags, but set the ifmt
     this.#type = (this.#type & IFMT_UNKNOWN) | ifmt | LSTAT_CALLED
     if (ifmt !== UNKNOWN && ifmt !== IFDIR && ifmt !== IFLNK) {
       this.#type |= ENOTDIR
     }
+  }
+
+  // Clear cached negative state (ENOENT, ENOTDIR, ENOREADLINK, and
+  // ENOREALPATH) when fresh evidence shows that the entry exists,
+  // as it may have been created, or replaced, since that state was
+  // recorded. The cached readdir and lstat results are from the
+  // same previous incarnation, so they are cleared as well.
+  // Descendants' cached state was derived from that incarnation,
+  // so reset it to unknown and let it be rechecked.
+  #clearStaleState(canHaveChildren: boolean) {
+    if (!(this.#type & (ENOCHILD | ENOREADLINK))) return
+    this.#type &= ~(ENOCHILD | ENOREADLINK | READDIR_CALLED | LSTAT_CALLED)
+    if (canHaveChildren) {
+      this.#kids?.forEach(c => c.#resetStaleSubtree())
+    }
+  }
+
+  #resetStaleSubtree() {
+    this.#type = UNKNOWN
+    this.#kids?.forEach(c => c.#resetStaleSubtree())
   }
 
   // Callbacks for the readdirCB() or readdirLazyCB() call in flight,
