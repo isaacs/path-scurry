@@ -1087,6 +1087,16 @@ export abstract class PathBase implements Dirent {
     }
   }
 
+  // all descendants are provisional, and nothing is known about them
+  #forgetChildren() {
+    const children = this.children()
+    children.provisional = 0
+    for (const p of children) {
+      p.#type = UNKNOWN
+      p.#forgetChildren()
+    }
+  }
+
   #markENOREALPATH() {
     this.#type |= ENOREALPATH
     this.#markENOTDIR()
@@ -1178,8 +1188,18 @@ export abstract class PathBase implements Dirent {
         continue
       }
       provisional.delete(name)
-      // retain any other flags, but set ifmt from dirent
-      p.#type = (p.#type & IFMT_UNKNOWN) | entToType(e)
+      const type = entToType(e)
+      if (p.#type & ENOENT) {
+        // the entry exists, so all that the cache has for it is
+        // stale. Its children can exist if it can be a directory.
+        p.#type = type
+        if (type === IFDIR || type === IFLNK || type === UNKNOWN) {
+          p.#forgetChildren()
+        }
+      } else {
+        // retain any other flags, but set ifmt from dirent
+        p.#type = (p.#type & IFMT_UNKNOWN) | type
+      }
       // case sensitivity fixing when we learn the true name.
       p.name = e.name
       c.provisional = c.push(p)
@@ -1254,6 +1274,18 @@ export abstract class PathBase implements Dirent {
   #applyStat(st: Stats) {
     this.#stat = st
     const ifmt = entToType(st)
+    const was = this.#type & IFMT
+    if (was !== UNKNOWN && was !== ifmt) {
+      // a different entry has this path now, so all that the cache
+      // has for it is stale. Its children can exist if it can be a
+      // directory.
+      this.#type = UNKNOWN
+      if (ifmt === IFDIR || ifmt === IFLNK || ifmt === UNKNOWN) {
+        this.#forgetChildren()
+      } else {
+        this.#markChildrenENOENT()
+      }
+    }
     // retain any other flags, but set the ifmt
     this.#type = (this.#type & IFMT_UNKNOWN) | ifmt | LSTAT_CALLED
     if (ifmt !== UNKNOWN && ifmt !== IFDIR && ifmt !== IFLNK) {

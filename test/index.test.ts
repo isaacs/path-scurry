@@ -900,6 +900,190 @@ describe('readdir with provisionals', () => {
     // re-trigger a ENOTDIR for coverage
     assert.equal(pw.lstatSync('a/c'), undefined)
   })
+
+  test('readdir finds an entry that was ENOENT', () => {
+    const td = testdir({ a: '' })
+    const pw = new PathScurry(td)
+    const x = pw.cwd.resolve('x')
+    const y = pw.cwd.resolve('x/y')
+    const z = pw.cwd.resolve('x/y/z')
+    const plain = pw.cwd.resolve('plain')
+    const plainChild = pw.cwd.resolve('plain/child')
+    const link = pw.cwd.resolve('link')
+    assert.equal(x.lstatSync(), undefined)
+    assert.equal(plain.lstatSync(), undefined)
+    // a failed readlink also sets ENOREADLINK
+    assert.equal(link.readlinkSync(), undefined)
+    for (const p of [x, y, z, plain, plainChild, link]) {
+      assert.equal(p.isENOENT(), true, p.relativePosix())
+    }
+
+    fs.mkdirSync(td + '/x/y', { recursive: true })
+    writeFileSync(td + '/x/y/z', '')
+    writeFileSync(td + '/plain', '')
+    fs.symlinkSync('x', td + '/link')
+
+    assert.deepEqual(
+      new Set(pw.readdirSync('', { withFileTypes: false })),
+      new Set(['a', 'link', 'plain', 'x']),
+    )
+    for (const p of [x, y, z, plain, link]) {
+      assert.equal(p.isENOENT(), false, p.relativePosix())
+    }
+    assert.equal(x.isDirectory(), true)
+    assert.deepEqual(
+      x.readdirSync().map(e => e.name),
+      ['y'],
+    )
+    assert.equal(y.isDirectory(), true)
+    assert.equal(z.lstatSync()?.isFile(), true)
+    assert.equal(plain.isFile(), true)
+    assert.equal(plain.lstatSync(), plain)
+    // a file has no children
+    assert.equal(plainChild.isENOENT(), true)
+    assert.equal(link.isSymbolicLink(), true)
+    assert.equal(link.readlinkSync(), x)
+  })
+
+  test('nocase readdir finds an entry that was ENOENT', () => {
+    // a case-sensitive file system, where the lstat of the name
+    // in the wrong case fails
+    let failed = false
+    const pw = new PathScurry(testdir({ x: { y: '' } }), {
+      nocase: true,
+      fs: {
+        lstatSync: (path: string) => {
+          if (!failed && basename(path) === 'X') {
+            failed = true
+            throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+          }
+          return lstatSync(path)
+        },
+      },
+    })
+    const x = pw.cwd.resolve('X')
+    const y = pw.cwd.resolve('X/y')
+    assert.equal(x.lstatSync(), undefined)
+    assert.equal(failed, true)
+    assert.equal(x.isENOENT(), true)
+    assert.equal(y.isENOENT(), true)
+    assert.deepEqual(pw.readdirSync('', { withFileTypes: false }), ['x'])
+    assert.equal(x.name, 'x')
+    assert.equal(x.isDirectory(), true)
+    assert.equal(x.isENOENT(), false)
+    assert.equal(y.isENOENT(), false)
+    assert.deepEqual(
+      x.readdirSync().map(e => e.name),
+      ['y'],
+    )
+    assert.equal(x.lstatSync(), x)
+    assert.equal(y.isFile(), true)
+  })
+
+  test('lstat finds a directory where a file was', () => {
+    const td = testdir({ a: '' })
+    const pw = new PathScurry(td)
+    const a = pw.cwd.resolve('a')
+    assert.equal(a.lstatSync()?.isFile(), true)
+    assert.equal(a.canReaddir(), false)
+    const b = pw.cwd.resolve('a/b')
+    const c = pw.cwd.resolve('a/b/c')
+    assert.equal(b.isENOENT(), true)
+    assert.equal(c.isENOENT(), true)
+    rimrafSync(td + '/a')
+    fs.mkdirSync(td + '/a/b', { recursive: true })
+    writeFileSync(td + '/a/b/c', '')
+    assert.equal(a.lstatSync()?.isDirectory(), true)
+    assert.equal(a.canReaddir(), true)
+    assert.equal(b.isENOENT(), false)
+    assert.equal(c.isENOENT(), false)
+    assert.deepEqual(
+      a.readdirSync().map(e => e.name),
+      ['b'],
+    )
+    assert.equal(c.lstatSync()?.isFile(), true)
+  })
+
+  test('lstat finds a file where a directory was', () => {
+    const td = testdir({ a: { b: '' } })
+    const pw = new PathScurry(td)
+    const a = pw.cwd.resolve('a')
+    assert.equal(a.lstatSync()?.isDirectory(), true)
+    assert.equal(a.readdirSync().length, 1)
+    const b = pw.cwd.resolve('a/b')
+    assert.equal(b.isFile(), true)
+    rimrafSync(td + '/a')
+    writeFileSync(td + '/a', '')
+    assert.equal(a.lstatSync()?.isFile(), true)
+    assert.equal(a.calledReaddir(), false)
+    assert.deepEqual(a.readdirSync(), [])
+    assert.equal(b.isENOENT(), true)
+    assert.equal(b.isFile(), false)
+  })
+
+  describe('readdir and lstat keep the cache of an unchanged tree', () => {
+    // count the calls that read a directory
+    const counted = () => {
+      const count = { readdir: 0 }
+      const readdirSync = ((...args: Parameters<typeof readdirSync>) => {
+        count.readdir++
+        return readdirSync_(...args)
+      }) as typeof fs.readdirSync
+      return { count, fs: { readdirSync } }
+    }
+    const readdirSync_ = fs.readdirSync
+
+    test('a parent readdir keeps the lstat cache of a file', () => {
+      const pw = new PathScurry(testdir({ f: '' }))
+      const f = pw.cwd.resolve('f')
+      assert.equal(f.lstatSync(), f)
+      assert.equal(f.lstatCached(), f)
+      pw.readdirSync('')
+      assert.equal(f.lstatCached(), f)
+    })
+
+    test('readlink then lstat on a directory keeps its subtree', () => {
+      const { count, fs } = counted()
+      const td = testdir({ d: { f: '' } })
+      const pw = new PathScurry(td, { fs })
+      const d = pw.cwd.resolve('d')
+      assert.equal(d.readdirSync().length, 1)
+      const f = pw.cwd.resolve('d/f')
+      assert.equal(f.isFile(), true)
+      assert.equal(d.readlinkSync(), undefined)
+      assert.equal(d.lstatSync(), d)
+      assert.equal(f.isFile(), true)
+      assert.equal(d.calledReaddir(), true)
+      // the directory is not read again
+      assert.equal(count.readdir, 1)
+      writeFileSync(td + '/d/g', '')
+      for (let i = 0; i < 3; i++) {
+        assert.deepEqual(
+          d.readdirSync().map(e => e.name),
+          ['f'],
+        )
+      }
+      assert.equal(count.readdir, 1)
+    })
+
+    test('a failed readdir does not run again after an lstat', () => {
+      const count = { readdir: 0 }
+      const pw = new PathScurry(testdir({ d: {} }), {
+        fs: {
+          readdirSync: () => {
+            count.readdir++
+            throw Object.assign(new Error('EPERM'), { code: 'EPERM' })
+          },
+        },
+      })
+      const d = pw.cwd.resolve('d')
+      for (let i = 0; i < 3; i++) {
+        assert.equal(d.lstatSync(), d)
+        assert.deepEqual(d.readdirSync(), [])
+      }
+      assert.equal(count.readdir, 1)
+    })
+  })
 })
 
 test('all the IFMTs!', async () => {
