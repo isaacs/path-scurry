@@ -1,4 +1,4 @@
-#!/usr/bin/env node --expose_gc --loader=ts-node/esm --no-warnings
+#!/usr/bin/env node --expose_gc --no-warnings
 
 console.log(`comparing performance against a naive fs readdir walk`)
 
