@@ -946,18 +946,26 @@ describe('readdir with provisionals', () => {
   })
 
   test('nocase readdir finds an entry that was ENOENT', () => {
-    // a case-sensitive file system, where the lstat of the name
-    // in the wrong case fails
+    // a case-sensitive file system, where a path with the name in
+    // the wrong case does not exist
     let failed = false
-    const pw = new PathScurry(testdir({ x: { y: '' } }), {
+    const td = testdir({ x: { y: '' } })
+    const check = (path: string) => {
+      if (relative(td, path).split(/[\\/]/).includes('X')) {
+        failed = true
+        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+      }
+    }
+    const pw = new PathScurry(td, {
       nocase: true,
       fs: {
         lstatSync: (path: string) => {
-          if (!failed && basename(path) === 'X') {
-            failed = true
-            throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
-          }
+          check(path)
           return lstatSync(path)
+        },
+        readdirSync: (path: string, options: { withFileTypes: true }) => {
+          check(path)
+          return readdirSync(path, options)
         },
       },
     })

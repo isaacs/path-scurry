@@ -1097,6 +1097,15 @@ export abstract class PathBase implements Dirent {
     }
   }
 
+  // the name changed, so the full path of this entry and of all
+  // its descendants must be made again from the names
+  #forgetFullpath() {
+    this.#fullpath = undefined
+    this.#fullpathPosix = undefined
+    if (!this.#kids) return
+    for (const p of this.children()) p.#forgetFullpath()
+  }
+
   #markENOREALPATH() {
     this.#type |= ENOREALPATH
     this.#markENOTDIR()
@@ -1201,7 +1210,10 @@ export abstract class PathBase implements Dirent {
         p.#type = (p.#type & IFMT_UNKNOWN) | type
       }
       // case sensitivity fixing when we learn the true name.
-      p.name = e.name
+      if (p.name !== e.name) {
+        p.name = e.name
+        p.#forgetFullpath()
+      }
       c.provisional = c.push(p)
     }
     // the remaining provisional children go after the real ones
