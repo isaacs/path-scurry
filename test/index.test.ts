@@ -202,7 +202,9 @@ describe('platform-specific', () => {
     cleanup(() => setPlatform())
     setPlatform('win32')
     const { PathScurry, PathScurryWin32, Path, PathWin32 } =
-      await mockImport(() => import('../src/index.js'), [])
+      await mockImport(() => import('../src/index.js'), [], {
+        fresh: true,
+      })
     cleanup(() => setCWD())
     setCWD('win32')
     assert.equal(PathScurry, PathScurryWin32, 'expect windows Scurry')
@@ -305,7 +307,9 @@ describe('platform-specific', () => {
     cleanup(() => setPlatform())
     setPlatform('darwin')
     const { PathScurry, PathScurryDarwin, Path, PathPosix } =
-      await mockImport(() => import('../src/index.js'), [])
+      await mockImport(() => import('../src/index.js'), [], {
+        fresh: true,
+      })
     cleanup(() => setCWD())
     setCWD('posix')
     assert.equal(PathScurry, PathScurryDarwin, 'expect darwin Scurry')
@@ -344,7 +348,9 @@ describe('platform-specific', () => {
     cleanup(() => setPlatform())
     setPlatform('posix')
     const { PathScurry, PathScurryPosix, Path, PathPosix } =
-      await mockImport(() => import('../src/index.js'), [])
+      await mockImport(() => import('../src/index.js'), [], {
+        fresh: true,
+      })
     cleanup(() => setCWD())
     setCWD('posix')
     assert.equal(PathScurry, PathScurryPosix, 'expect posix Scurry')

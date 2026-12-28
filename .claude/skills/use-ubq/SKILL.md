@@ -1,6 +1,6 @@
 ---
 name: use-ubq
-description: Write, run, and debug tests with ubq (the ubqtest package), or move a project's tests from tap, tape, ava, node:test, vitest, jest, bun:test, mocha, or Playwright Test to ubq. Use when the project has ubqtest in its package.json, when the user asks for ubq, or when the user asks to convert a test suite to ubq.
+description: Write, run, and debug tests with ubq (the ubqtest package), or move a project's tests from tap, tape, ava, node:test, vitest, jest, bun:test, Deno.test, mocha, or Playwright Test to ubq. Use when the project has ubqtest in its package.json, when the user asks for ubq, or when the user asks to convert a test suite to ubq.
 ---
 
 # use-ubq
@@ -32,17 +32,23 @@ needs Bun 1.4 or later.
 ## To write or correct tests
 
 1. `npx ubq guide`
-2. Write the test. Each name comes from `'ubqtest'`.
+2. Write the test. Each name comes from `'ubqtest'`. A failed
+   assertion fails the test also if code catches its error. To
+   try assertions and get true or false, use `passes(fn)`.
 3. `npx ubq <test file>`. A pass prints one line. A failure block
    has the place, the source line, the difference, and a `rerun:`
    command for that one test. Its `since` line names the lines that
    the test ran in its last pass and that changed after it: look
    there first. If a run takes longer than you
    expect, `npx ubq status` names the test that runs now in each
-   file, and for how long.
+   file, and for how long. In a project with the `runs` key, the
+   output has a `run <name>:` line and a result for each entry,
+   and a `rerun:` command names its entry.
 4. After a change to the source:
    - `npx ubq --changed` runs the tests that ran the changed code,
-     and the tests that failed in their last run.
+     and the tests that failed in their last run. It does not see
+     a file that a test reads as data (`readFileSync`, a child
+     process), if the test does not name it: `markSource(path)`.
    - `npx ubq mutate --diff` tells if the tests of the changed
      lines are strong. Each `SURVIVED` block names the closest
      test: add an assertion there that the change breaks.
@@ -57,11 +63,12 @@ needs Bun 1.4 or later.
    changed assertions, changed snapshots). Tell the user why you
    made each of those changes.
 
-For code that runs in a browser, the guide has "Tests in a
-browser": `browser()` from `'ubqtest/browser'` gives a Playwright
-`Page`. For a test of a component with the DOM of jsdom or of
-happy-dom, and with Testing Library, the guide has "Tests with a
-DOM": the `dom` key of the configuration (`npx ubq guide dom`).
+For code that runs in a browser, the guide has "Tests in a browser":
+`browser()` from `'ubqtest/browser'` gives a Playwright `Page`, and
+`baseURL` is the address of the server of the tests. For a test of a
+component with the DOM of jsdom or of happy-dom, and with Testing
+Library, the guide has "Tests with a DOM": the `dom` key of the
+configuration (`npx ubq guide dom`).
 
 If `ubq uncovered` lists code for a different runtime or system,
 the guide has "Code for more than one runtime or system": run
@@ -74,6 +81,10 @@ For a Cloudflare Worker, the guide has "Tests of a Cloudflare
 Worker": the `workers` key of the configuration makes test files
 run in workerd, with the bindings of the wrangler config.
 
+For a database or a server that all test files use, the guide has
+"Commands before and after the tests": the `pretest`, `service`,
+and `posttest` keys of the configuration (`npx ubq guide service`).
+
 ## To convert a project
 
 1. `npx ubq guide convert`. Do its steps in order.
@@ -81,7 +92,8 @@ run in workerd, with the bindings of the wrangler config.
    changes and writes `// TODO(ubq): ...` where you must decide.
 3. A test that passed with the old tool and fails with ubq is
    usually a test that passed for the wrong reason (no assertion,
-   a promise that nothing waited for, a loose comparison). The
+   a promise that nothing waited for, a loose comparison), or a
+   helper that catches a failed assertion (use `passes(fn)`). The
    guide has a table of these. Correct the test. Do not skip it,
    and do not make its assertion weaker.
 4. Report to the user what the guide lists in "When you are done".
