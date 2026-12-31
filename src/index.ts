@@ -1082,6 +1082,11 @@ export abstract class PathBase implements Dirent {
     // all children are provisional and do not exist
     const children = this.children()
     children.provisional = 0
+    // the names and types from the last readdir are stale now.
+    // #dirEntries only rebuilds them when the count changes, so
+    // a re-read with the same count would reuse them.
+    children.names = undefined
+    children.types = undefined
     for (const p of children) {
       p.#markENOENT()
     }
@@ -1091,6 +1096,8 @@ export abstract class PathBase implements Dirent {
   #forgetChildren() {
     const children = this.children()
     children.provisional = 0
+    children.names = undefined
+    children.types = undefined
     for (const p of children) {
       p.#type = UNKNOWN
       p.#forgetChildren()
@@ -1134,7 +1141,10 @@ export abstract class PathBase implements Dirent {
     } else if (code === 'ENOENT') {
       this.#markENOENT()
     } else {
-      this.children().provisional = 0
+      const children = this.children()
+      children.provisional = 0
+      children.names = undefined
+      children.types = undefined
     }
   }
 

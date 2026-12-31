@@ -2510,6 +2510,24 @@ describe('lazy directory entries', () => {
     }
   })
 
+  test('a lazy re-read with the same count gives the new names', () => {
+    const td = testdir({ d: { a: '' } })
+    const pw = new PathScurry(td)
+    const d = pw.cwd.resolve('d')
+    assert.equal(d.readdirLazySync().name(0), 'a')
+    rimrafSync(td + '/d')
+    writeFileSync(td + '/d', '')
+    assert.equal(d.lstatSync()?.isFile(), true)
+    rimrafSync(td + '/d')
+    fs.mkdirSync(td + '/d/z', { recursive: true })
+    assert.equal(d.lstatSync()?.isDirectory(), true)
+    const entries = d.readdirLazySync()
+    assert.equal(entries.length, 1)
+    assert.equal(entries.name(0), 'z')
+    assert.equal(entries.path(0).name, 'z')
+    assert.equal(entries.isDirectory(0), true)
+  })
+
   test('a path that is not a directory, or does not exist', async () => {
     const pw = new PathScurry(testdir(files))
     const file = pw.cwd.resolve('file')
