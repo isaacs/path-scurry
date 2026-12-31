@@ -988,6 +988,19 @@ describe('readdir with provisionals', () => {
     assert.equal(y.isFile(), true)
   })
 
+  test('resolve uses the name a readdir corrected', () => {
+    const td = testdir({ x: { y: '' } })
+    const pw = new PathScurry(td, { nocase: true })
+    // cache the wrong-case strings before the true name is known
+    assert.equal(relative(td, pw.resolve('X/y')), `X${pw.cwd.sep}y`)
+    assert.equal(relative(td, pw.resolvePosix('X/y')), 'X/y')
+    pw.readdirSync('')
+    assert.equal(pw.cwd.resolve('X').name, 'x')
+    assert.equal(relative(td, pw.resolve('X/y')), `x${pw.cwd.sep}y`)
+    assert.equal(relative(td, pw.resolvePosix('X/y')), 'x/y')
+    assert.equal(pw.resolve('X/y'), pw.resolve('x/y'))
+  })
+
   test('lstat finds a directory where a file was', () => {
     const td = testdir({ a: '' })
     const pw = new PathScurry(td)

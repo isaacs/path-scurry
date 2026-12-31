@@ -236,10 +236,12 @@ export interface PathContext {
 
 // max count of resolve() results to keep for each PathScurry
 const RESOLVE_CACHE_MAX = 256
+// the caches hold the Path, not the string, so that a name
+// correction from a readdir is reflected in the result
 const resolveCacheSet = (
-  cache: Map<string, string>,
+  cache: Map<string, PathBase>,
   key: string,
-  value: string,
+  value: PathBase,
 ) => {
   if (cache.size >= RESOLVE_CACHE_MAX) cache.clear()
   cache.set(key, value)
@@ -1879,8 +1881,8 @@ export abstract class PathScurryBase {
    * The Path entry corresponding to this PathScurry's current working directory.
    */
   cwd: PathBase
-  #resolveCache = new Map<string, string>()
-  #resolvePosixCache = new Map<string, string>()
+  #resolveCache = new Map<string, PathBase>()
+  #resolvePosixCache = new Map<string, PathBase>()
   #children: ChildrenCache
   /**
    * Perform path comparisons case-insensitively.
@@ -2014,11 +2016,11 @@ export abstract class PathScurryBase {
     }
     const cached = this.#resolveCache.get(r)
     if (cached !== undefined) {
-      return cached
+      return cached.fullpath()
     }
-    const result = this.cwd.resolve(r).fullpath()
-    resolveCacheSet(this.#resolveCache, r, result)
-    return result
+    const entry = this.cwd.resolve(r)
+    resolveCacheSet(this.#resolveCache, r, entry)
+    return entry.fullpath()
   }
 
   /**
@@ -2046,11 +2048,11 @@ export abstract class PathScurryBase {
     }
     const cached = this.#resolvePosixCache.get(r)
     if (cached !== undefined) {
-      return cached
+      return cached.fullpathPosix()
     }
-    const result = this.cwd.resolve(r).fullpathPosix()
-    resolveCacheSet(this.#resolvePosixCache, r, result)
-    return result
+    const entry = this.cwd.resolve(r)
+    resolveCacheSet(this.#resolvePosixCache, r, entry)
+    return entry.fullpathPosix()
   }
 
   /**
