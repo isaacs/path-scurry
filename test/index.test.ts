@@ -1135,6 +1135,16 @@ describe('readdir with provisionals', () => {
       assert.equal(f.lstatCached(), f)
     })
 
+    test('a file gets no children array from readdir or lstat', () => {
+      const pw = new PathScurry(testdir({ a: '', b: '' }))
+      // the readdir promotes this provisional child
+      pw.cwd.resolve('a')
+      const cache = pw.childrenCache()
+      const n = cache.young.length
+      for (const e of pw.readdirSync('')) assert.equal(e.lstatSync(), e)
+      assert.equal(cache.young.length, n)
+    })
+
     test('readlink then lstat on a directory keeps its subtree', () => {
       const { count, fs } = counted()
       const td = testdir({ d: { f: '' } })

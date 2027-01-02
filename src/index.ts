@@ -1123,6 +1123,9 @@ export abstract class PathBase implements Dirent {
   }
 
   #markChildrenENOENT() {
+    // no array means no children to change, and making one here
+    // would add this entry to the ChildrenCache
+    if (!this.#kids) return
     // all children are provisional and do not exist
     const children = this.children()
     children.provisional = 0
@@ -1133,6 +1136,9 @@ export abstract class PathBase implements Dirent {
 
   // all descendants are provisional, and nothing is known about them
   #forgetChildren() {
+    // no array means no children to change, and making one here
+    // would add this entry to the ChildrenCache
+    if (!this.#kids) return
     const children = this.children()
     children.provisional = 0
     for (const p of children) {
