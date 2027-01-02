@@ -1042,6 +1042,91 @@ describe('readdir with provisionals', () => {
     assert.equal(b.isFile(), false)
   })
 
+  test('parent readdir finds a directory where a file was', () => {
+    const td = testdir({ a: '' })
+    const pw = new PathScurry(td)
+    const a = pw.cwd.resolve('a')
+    assert.equal(a.lstatSync()?.isFile(), true)
+    const b = pw.cwd.resolve('a/b')
+    assert.equal(b.isENOENT(), true)
+    rimrafSync(td + '/a')
+    fs.mkdirSync(td + '/a')
+    writeFileSync(td + '/a/b', '')
+    pw.readdirSync('')
+    assert.equal(a.isDirectory(), true)
+    assert.equal(a.canReaddir(), true)
+    assert.equal(b.isENOENT(), false)
+    assert.deepEqual(
+      a.readdirSync().map(e => e.name),
+      ['b'],
+    )
+  })
+
+  test('lstat finds a file where a symlink was', () => {
+    const td = testdir({ target: {} })
+    fs.symlinkSync('target', td + '/link')
+    const pw = new PathScurry(td)
+    const link = pw.cwd.resolve('link')
+    assert.equal(link.readlinkSync()?.name, 'target')
+    assert.equal(link.realpathSync()?.name, 'target')
+    rimrafSync(td + '/link')
+    writeFileSync(td + '/link', 'hello')
+    assert.equal(link.lstatSync()?.isFile(), true)
+    assert.equal(link.readlinkSync(), undefined)
+    assert.equal(link.realpathSync(), link)
+  })
+
+  test('lstat finds a directory where a broken symlink was', () => {
+    const td = testdir({})
+    fs.symlinkSync('missing', td + '/x')
+    const pw = new PathScurry(td)
+    const x = pw.cwd.resolve('x')
+    assert.equal(x.realpathSync(), undefined)
+    rimrafSync(td + '/x')
+    fs.mkdirSync(td + '/x')
+    writeFileSync(td + '/x/y', '')
+    assert.equal(x.lstatSync()?.isDirectory(), true)
+    assert.equal(x.canReaddir(), true)
+    assert.deepEqual(
+      x.readdirSync().map(e => e.name),
+      ['y'],
+    )
+    assert.equal(x.realpathSync(), x)
+  })
+
+  test('a deleted symlink does not keep its target or stat', () => {
+    const td = testdir({ a: {}, b: {} })
+    fs.symlinkSync('a', td + '/link')
+    const pw = new PathScurry(td)
+    const link = pw.cwd.resolve('link')
+    assert.equal(link.lstatSync()?.isSymbolicLink(), true)
+    assert.equal(link.readlinkSync()?.name, 'a')
+    assert.equal(link.realpathSync()?.name, 'a')
+    rimrafSync(td + '/link')
+    assert.equal(link.lstatSync(), undefined)
+    assert.equal(link.isENOENT(), true)
+    assert.equal(link.readlinkSync(), undefined)
+    assert.equal(link.ino, undefined)
+    fs.symlinkSync('b', td + '/link')
+    pw.readdirSync('')
+    assert.equal(link.isSymbolicLink(), true)
+    assert.equal(link.readlinkSync()?.name, 'b')
+    assert.equal(link.realpathSync()?.name, 'b')
+    assert.equal(link.lstatCached(), undefined)
+  })
+
+  test('lstat finds a symlink where a file was', () => {
+    const td = testdir({ a: '', target: {} })
+    const pw = new PathScurry(td)
+    const a = pw.cwd.resolve('a')
+    // a failed readlink marks the entry as not a symlink
+    assert.equal(a.readlinkSync(), undefined)
+    rimrafSync(td + '/a')
+    fs.symlinkSync('target', td + '/a')
+    assert.equal(a.lstatSync()?.isSymbolicLink(), true)
+    assert.equal(a.readlinkSync()?.name, 'target')
+  })
+
   describe('readdir and lstat keep the cache of an unchanged tree', () => {
     // count the calls that read a directory
     const counted = () => {
@@ -1061,6 +1146,16 @@ describe('readdir with provisionals', () => {
       assert.equal(f.lstatCached(), f)
       pw.readdirSync('')
       assert.equal(f.lstatCached(), f)
+    })
+
+    test('a file gets no children array from readdir or lstat', () => {
+      const pw = new PathScurry(testdir({ a: '', b: '' }))
+      // the readdir promotes this provisional child
+      pw.cwd.resolve('a')
+      const cache = pw.childrenCache()
+      const n = cache.young.length
+      for (const e of pw.readdirSync('')) assert.equal(e.lstatSync(), e)
+      assert.equal(cache.young.length, n)
     })
 
     test('readlink then lstat on a directory keeps its subtree', () => {

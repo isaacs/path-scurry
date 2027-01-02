@@ -1073,14 +1073,61 @@ export abstract class PathBase implements Dirent {
     }
   }
 
+  // drop what was cached about the entry itself, as opposed to
+  // its children. Used when fresh evidence says the cached entry
+  // is a different one, or no longer exists.
+  #forgetCachedEntry() {
+    this.#linkTarget = undefined
+    this.#realpath = undefined
+    this.#stat = undefined
+  }
+
+  // true if the cache for this entry is for a different entry than
+  // one of the given type: it was known to not exist, its known
+  // type differs, or a negative flag contradicts the type.
+  #staleFor(type: number): boolean {
+    if (this.#type & ENOENT) return true
+    const was = this.#type & IFMT
+    if (was !== UNKNOWN && type !== UNKNOWN && was !== type) {
+      return true
+    }
+    if (type === IFDIR && this.#type & ENOREALPATH) return true
+    if (type === IFLNK && this.#type & ENOREADLINK) return true
+    // a cached link target can only be for a symlink, even if
+    // the type was never learned
+    if (this.#linkTarget && type !== IFLNK && type !== UNKNOWN) {
+      return true
+    }
+    return false
+  }
+
+  // the entry is a different one now, so all that the cache has
+  // for it is stale. Its children can exist if it can be a
+  // directory.
+  #resetFor(type: number) {
+    this.#forgetCachedEntry()
+    const canHaveChildren =
+      type === IFDIR || type === IFLNK || type === UNKNOWN
+    this.#type = canHaveChildren ? type : type | ENOTDIR
+    if (canHaveChildren) {
+      this.#forgetChildren()
+    } else {
+      this.#markChildrenENOENT()
+    }
+  }
+
   #markENOENT() {
     // mark as UNKNOWN and ENOENT
     if (this.#type & ENOENT) return
-    this.#type = (this.#type | ENOENT) & IFMT_UNKNOWN
+    this.#forgetCachedEntry()
+    this.#type = (this.#type | ENOENT) & IFMT_UNKNOWN & ~LSTAT_CALLED
     this.#markChildrenENOENT()
   }
 
   #markChildrenENOENT() {
+    // no array means no children to change, and making one here
+    // would add this entry to the ChildrenCache
+    if (!this.#kids) return
     // all children are provisional and do not exist
     const children = this.children()
     children.provisional = 0
@@ -1096,12 +1143,16 @@ export abstract class PathBase implements Dirent {
 
   // all descendants are provisional, and nothing is known about them
   #forgetChildren() {
+    // no array means no children to change, and making one here
+    // would add this entry to the ChildrenCache
+    if (!this.#kids) return
     const children = this.children()
     children.provisional = 0
     children.names = undefined
     children.types = undefined
     for (const p of children) {
       p.#type = UNKNOWN
+      p.#forgetCachedEntry()
       p.#forgetChildren()
     }
   }
@@ -1210,16 +1261,15 @@ export abstract class PathBase implements Dirent {
       }
       provisional.delete(name)
       const type = entToType(e)
-      if (p.#type & ENOENT) {
-        // the entry exists, so all that the cache has for it is
-        // stale. Its children can exist if it can be a directory.
-        p.#type = type
-        if (type === IFDIR || type === IFLNK || type === UNKNOWN) {
-          p.#forgetChildren()
-        }
+      if (p.#staleFor(type)) {
+        p.#resetFor(type)
       } else {
         // retain any other flags, but set ifmt from dirent
         p.#type = (p.#type & IFMT_UNKNOWN) | type
+        if (type !== IFDIR && type !== IFLNK && type !== UNKNOWN) {
+          p.#type |= ENOTDIR
+          p.#markChildrenENOENT()
+        }
       }
       // case sensitivity fixing when we learn the true name.
       if (p.name !== e.name) {
@@ -1296,20 +1346,13 @@ export abstract class PathBase implements Dirent {
   }
 
   #applyStat(st: Stats) {
-    this.#stat = st
     const ifmt = entToType(st)
-    const was = this.#type & IFMT
-    if (was !== UNKNOWN && was !== ifmt) {
-      // a different entry has this path now, so all that the cache
-      // has for it is stale. Its children can exist if it can be a
-      // directory.
-      this.#type = UNKNOWN
-      if (ifmt === IFDIR || ifmt === IFLNK || ifmt === UNKNOWN) {
-        this.#forgetChildren()
-      } else {
-        this.#markChildrenENOENT()
-      }
+    if (this.#staleFor(ifmt)) {
+      this.#resetFor(ifmt)
+    } else if (ifmt !== UNKNOWN && ifmt !== IFDIR && ifmt !== IFLNK) {
+      this.#markChildrenENOENT()
     }
+    this.#stat = st
     // retain any other flags, but set the ifmt
     this.#type = (this.#type & IFMT_UNKNOWN) | ifmt | LSTAT_CALLED
     if (ifmt !== UNKNOWN && ifmt !== IFDIR && ifmt !== IFLNK) {
